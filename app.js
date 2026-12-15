@@ -1549,3 +1549,878 @@ document.addEventListener("click", e => {
         saleForm(button.dataset.editSale);
     }
 });
+
+/* =====================================
+   MKB ACCOUNTING
+   DAILY CASH BOOK MODULE
+===================================== */
+
+function nextCashNumber() {
+    return Math.max(
+        0,
+        ...db.cash.map(b => num(b.transNo))
+    ) + 1;
+}
+
+function cashForm(id = "") {
+
+    const old = db.cash.find(b => b.id === id);
+
+    const book = old || {
+        transNo: nextCashNumber(),
+        date: today(),
+        fund: "cash",
+        remarks: "",
+        rows: []
+    };
+
+    const funds = db.accounts.filter(
+        a => ["Cash", "Bank"].includes(a.type)
+    );
+
+    content("DAILY CASH BOOK", `
+
+        <form id="cash-form">
+
+            <div class="form-grid">
+
+                <div>
+                    <label>Trans ID</label>
+                    <input id="cb-trans"
+                        value="${num(book.transNo)}"
+                        readonly>
+                </div>
+
+                <div>
+                    <label>Date</label>
+                    <input id="cb-date"
+                        type="date"
+                        value="${esc(book.date)}"
+                        required>
+                </div>
+
+                <div>
+                    <label>Cash / Bank Account</label>
+
+                    <select id="cb-fund" required>
+
+                        ${funds.map(a => `
+                            <option value="${esc(a.id)}"
+                                ${a.id === book.fund ?
+                                    "selected" : ""}>
+                                ${esc(a.name)}
+                            </option>
+                        `).join("")}
+
+                    </select>
+                </div>
+
+                <div>
+                    <label>Previous Balance</label>
+
+                    <div id="cb-opening"
+                        style="padding:10px;
+                        background:#eef2f6;
+                        font-size:20px;
+                        font-weight:bold">
+                        0
+                    </div>
+                </div>
+
+            </div>
+
+            <datalist id="cash-accounts">
+
+                ${db.accounts
+                    .sort((a,b) =>
+                        a.name.localeCompare(b.name))
+                    .map(a => `
+                        <option
+                            value="${esc(a.name)}">
+                        </option>
+                    `).join("")}
+
+            </datalist>
+
+            <div class="table-wrap">
+
+                <table id="cash-entry-table">
+
+                    <thead>
+                        <tr>
+                            <th>Sr.</th>
+                            <th>Account Name</th>
+                            <th>Details</th>
+                            <th>Banam</th>
+                            <th>Jama</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="cash-rows"></tbody>
+
+                    <tfoot>
+                        <tr>
+                            <td colspan="3">
+                                TOTAL
+                            </td>
+
+                            <td id="cb-total-out"
+                                class="negative amount">
+                                0
+                            </td>
+
+                            <td id="cb-total-in"
+                                class="positive amount">
+                                0
+                            </td>
+
+                            <td></td>
+                        </tr>
+                    </tfoot>
+
+                </table>
+
+            </div>
+
+            <button type="button"
+                class="btn"
+                id="add-cash-row">
+                + Add Entry
+            </button>
+
+            <div class="form-grid"
+                style="margin-top:20px">
+
+                <div class="panel">
+                    <label>Previous Balance</label>
+                    <h2 id="cb-previous">0</h2>
+                </div>
+
+                <div class="panel">
+                    <label>Total Banam</label>
+                    <h2 id="cb-out"
+                        class="negative">0</h2>
+                </div>
+
+                <div class="panel">
+                    <label>Total Jama</label>
+                    <h2 id="cb-in"
+                        class="positive">0</h2>
+                </div>
+
+                <div class="panel">
+                    <label>Closing Balance</label>
+                    <h2 id="cb-closing">0</h2>
+                </div>
+
+                <div>
+                    <label>Remarks</label>
+
+                    <textarea id="cb-remarks"
+                        >${esc(book.remarks)}</textarea>
+                </div>
+
+            </div>
+
+            <div class="actions">
+
+                <button type="submit"
+                    class="save">
+                    ${old ? "Update Cash Book" :
+                        "Final Save"}
+                </button>
+
+                <button type="button"
+                    id="cb-refresh">
+                    Refresh
+                </button>
+
+                ${old ? `
+                    <button type="button"
+                        class="delete"
+                        id="cb-delete">
+                        Delete
+                    </button>
+                ` : ""}
+
+                <button type="button"
+                    id="cb-records">
+                    Cash Book Records
+                </button>
+
+            </div>
+
+        </form>
+    `);
+
+    /* ACCOUNT SEARCH */
+
+    function findAccount(name) {
+
+        return db.accounts.find(a =>
+            a.name.trim().toLowerCase() ===
+            name.trim().toLowerCase()
+        );
+    }
+
+    /* PREVIOUS BALANCE */
+
+    function previousBalance() {
+
+        const fund = $("cb-fund").value;
+        const date = $("cb-date").value;
+
+        let total = num(
+            getAccount(fund)?.opening
+        );
+
+        for (const p of postings()) {
+
+            if (p.account !== fund) continue;
+            if (p.source === id) continue;
+            if (p.date > date) continue;
+
+            total += p.debit - p.credit;
+        }
+
+        return round(total);
+    }
+
+    /* ADD ENTRY ROW */
+
+    function addRow(row = {}) {
+
+        const tr = document.createElement("tr");
+
+        tr.innerHTML = `
+
+            <td class="cash-sr"></td>
+
+            <td>
+                <input class="cash-account"
+                    list="cash-accounts"
+                    autocomplete="off"
+                    placeholder="Account Name"
+                    value="${esc(
+                        accountName(row.account)
+                    )}"
+                    style="min-width:150px">
+            </td>
+
+            <td>
+                <input class="cash-details"
+                    placeholder="Details"
+                    value="${esc(row.details)}"
+                    style="min-width:140px">
+            </td>
+
+            <td>
+                <input class="cash-out"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value="${row.out || ""}"
+                    style="min-width:90px">
+            </td>
+
+            <td>
+                <input class="cash-in"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0"
+                    value="${row.in || ""}"
+                    style="min-width:90px">
+            </td>
+
+            <td>
+                <button type="button"
+                    class="btn delete cash-remove">
+                    X
+                </button>
+            </td>
+        `;
+
+        $("cash-rows").appendChild(tr);
+
+        const out = tr.querySelector(".cash-out");
+        const incoming = tr.querySelector(".cash-in");
+
+        out.oninput = () => {
+
+            if (num(out.value) > 0) {
+                incoming.value = "";
+            }
+
+            calculateCash();
+        };
+
+        incoming.oninput = () => {
+
+            if (num(incoming.value) > 0) {
+                out.value = "";
+            }
+
+            calculateCash();
+        };
+
+        tr.querySelector(".cash-remove").onclick = () => {
+
+            if ($("cash-rows").children.length === 1) {
+
+                tr.querySelectorAll("input")
+                    .forEach(input => input.value = "");
+
+            } else {
+                tr.remove();
+            }
+
+            calculateCash();
+        };
+
+        /* ENTER KEY NAVIGATION */
+
+        const inputs = Array.from(
+            tr.querySelectorAll("input")
+        );
+
+        inputs.forEach((input, index) => {
+
+            input.addEventListener("keydown", e => {
+
+                if (e.key !== "Enter") return;
+
+                e.preventDefault();
+
+                if (index < inputs.length - 1) {
+
+                    inputs[index + 1].focus();
+
+                } else {
+
+                    const next = tr.nextElementSibling;
+
+                    if (next) {
+
+                        next.querySelector("input").focus();
+
+                    } else {
+
+                        addRow();
+
+                        $("cash-rows")
+                            .lastElementChild
+                            .querySelector("input")
+                            .focus();
+                    }
+                }
+            });
+        });
+
+        calculateCash();
+    }
+
+    /* READ CASH ENTRIES */
+
+    function readRows() {
+
+        return Array.from(
+            $("cash-rows").querySelectorAll("tr")
+        ).map(tr => {
+
+            const name = tr
+                .querySelector(".cash-account")
+                .value.trim();
+
+            const details = tr
+                .querySelector(".cash-details")
+                .value.trim();
+
+            const out = num(
+                tr.querySelector(".cash-out").value
+            );
+
+            const incoming = num(
+                tr.querySelector(".cash-in").value
+            );
+
+            return {
+                name,
+                account: findAccount(name)?.id || "",
+                details,
+                out,
+                in: incoming
+            };
+
+        }).filter(row =>
+            row.name ||
+            row.details ||
+            row.out ||
+            row.in
+        );
+    }
+
+    /* AUTOMATIC TOTALS */
+
+    function calculateCash() {
+
+        const rows = readRows();
+
+        const totalOut = round(
+            rows.reduce((sum, r) =>
+                sum + r.out, 0)
+        );
+
+        const totalIn = round(
+            rows.reduce((sum, r) =>
+                sum + r.in, 0)
+        );
+
+        const previous = previousBalance();
+
+        const closing = round(
+            previous + totalIn - totalOut
+        );
+
+        $("cb-opening").innerHTML =
+            balance(previous);
+
+        $("cb-previous").innerHTML =
+            balance(previous);
+
+        $("cb-total-out").textContent =
+            money(totalOut);
+
+        $("cb-total-in").textContent =
+            money(totalIn);
+
+        $("cb-out").textContent =
+            money(totalOut);
+
+        $("cb-in").textContent =
+            money(totalIn);
+
+        $("cb-closing").innerHTML =
+            balance(closing);
+
+        Array.from(
+            $("cash-rows").children
+        ).forEach((tr, i) => {
+
+            tr.querySelector(".cash-sr")
+                .textContent = i + 1;
+        });
+    }
+
+    $("add-cash-row").onclick = () => {
+
+        addRow();
+
+        $("cash-rows")
+            .lastElementChild
+            .querySelector("input")
+            .focus();
+    };
+
+    $("cb-date").onchange = calculateCash;
+    $("cb-fund").onchange = calculateCash;
+
+    $("cb-records").onclick = cashRecordsPage;
+
+    $("cb-refresh").onclick = () => {
+
+        if (confirm("Discard unsaved entries?")) {
+            cashForm(id);
+        }
+    };
+
+    /* DELETE CASH BOOK */
+
+    if (old) {
+
+        $("cb-delete").onclick = () => {
+
+            if (!confirm(
+                "Delete this cash book and reverse all its account postings?"
+            )) return;
+
+            if (changeData(
+                "Cash Book Deleted: " + book.transNo,
+                () => {
+
+                    db.cash = db.cash.filter(
+                        b => b.id !== id
+                    );
+                }
+            )) {
+
+                cashRecordsPage();
+            }
+        };
+    }
+
+    /* FINAL SAVE */
+
+    $("cash-form").onsubmit = e => {
+
+        e.preventDefault();
+
+        const date = $("cb-date").value;
+        const fund = $("cb-fund").value;
+
+        const rows = readRows();
+
+        if (!date || !fund ||
+            !funds.some(a => a.id === fund)) {
+
+            alert("Select date and cash/bank account");
+            return;
+        }
+
+        if (!rows.length) {
+
+            alert("Enter at least one transaction");
+            return;
+        }
+
+        for (let i = 0; i < rows.length; i++) {
+
+            const r = rows[i];
+
+            if (!r.account) {
+
+                alert(
+                    "Select valid account in row " +
+                    (i + 1)
+                );
+
+                return;
+            }
+
+            if (r.account === fund) {
+
+                alert(
+                    "Cash/Bank account cannot be the same as the entry account in row " +
+                    (i + 1)
+                );
+
+                return;
+            }
+
+            if (
+                !Number.isFinite(r.out) ||
+                !Number.isFinite(r.in) ||
+                r.out < 0 ||
+                r.in < 0 ||
+                (r.out > 0 && r.in > 0) ||
+                (r.out === 0 && r.in === 0)
+            ) {
+
+                alert(
+                    "Check Banam or Jama amount in row " +
+                    (i + 1)
+                );
+
+                return;
+            }
+        }
+
+        const totalOut = round(
+            rows.reduce((sum, r) =>
+                sum + r.out, 0)
+        );
+
+        const totalIn = round(
+            rows.reduce((sum, r) =>
+                sum + r.in, 0)
+        );
+
+        const closing = round(
+            previousBalance() +
+            totalIn - totalOut
+        );
+
+        if (closing < 0 && !confirm(
+            "Closing balance is negative. Continue?"
+        )) return;
+
+        const data = {
+            ...book,
+            id: id || uid(),
+
+            transNo: old
+                ? book.transNo
+                : nextCashNumber(),
+
+            date,
+            fund,
+
+            remarks: $("cb-remarks")
+                .value.trim(),
+
+            rows: rows.map(r => ({
+                account: r.account,
+                details: r.details,
+                out: round(r.out),
+                in: round(r.in)
+            }))
+        };
+
+        const saved = changeData(
+
+            old
+                ? "Cash Book Updated: " + data.transNo
+                : "Cash Book Created: " + data.transNo,
+
+            () => {
+
+                if (old) {
+
+                    db.cash = db.cash.map(
+                        b => b.id === id ? data : b
+                    );
+
+                } else {
+
+                    db.cash.push(data);
+                }
+            }
+        );
+
+        if (saved) {
+
+            alert("Cash Book saved successfully");
+
+            cashForm();
+        }
+    };
+
+    if (book.rows?.length) {
+
+        book.rows.forEach(addRow);
+
+    } else {
+
+        addRow();
+    }
+
+    calculateCash();
+}
+
+/* =====================================
+   CASH BOOK RECORDS
+===================================== */
+
+function cashRecordsPage() {
+
+    content("CASH BOOK RECORDS", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="cash-from"
+                    type="date">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="cash-to"
+                    type="date">
+            </div>
+
+            <div>
+                <label>Cash / Bank Account</label>
+
+                <select id="cash-filter">
+
+                    <option value="">
+                        All Accounts
+                    </option>
+
+                    ${db.accounts.filter(a =>
+                        ["Cash","Bank"].includes(a.type)
+                    ).map(a => `
+                        <option value="${esc(a.id)}">
+                            ${esc(a.name)}
+                        </option>
+                    `).join("")}
+
+                </select>
+            </div>
+
+            <div>
+                <label>Find Entry</label>
+
+                <input id="cash-search"
+                    placeholder="Account or details">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="new-cash-book">
+                New Cash Book
+            </button>
+
+        </div>
+
+        <div id="cash-record-table"></div>
+    `);
+
+    function render() {
+
+        const from = $("cash-from").value;
+        const to = $("cash-to").value;
+        const fund = $("cash-filter").value;
+
+        const q = $("cash-search")
+            .value.trim().toLowerCase();
+
+        const list = db.cash.filter(b => {
+
+            if (from && b.date < from) return false;
+            if (to && b.date > to) return false;
+            if (fund && b.fund !== fund) return false;
+
+            const text = [
+                b.transNo,
+                accountName(b.fund),
+                b.remarks,
+
+                ...b.rows.map(r =>
+                    accountName(r.account) +
+                    " " + (r.details || "")
+                )
+
+            ].join(" ").toLowerCase();
+
+            return text.includes(q);
+
+        }).sort((a,b) =>
+
+            String(b.date).localeCompare(
+                String(a.date)
+            ) ||
+
+            num(b.transNo) - num(a.transNo)
+        );
+
+        let totalOut = 0;
+        let totalIn = 0;
+
+        const rows = list.map(b => {
+
+            const out = round(
+                b.rows.reduce(
+                    (sum,r) => sum + num(r.out), 0
+                )
+            );
+
+            const incoming = round(
+                b.rows.reduce(
+                    (sum,r) => sum + num(r.in), 0
+                )
+            );
+
+            totalOut += out;
+            totalIn += incoming;
+
+            return [
+
+                esc(b.transNo),
+
+                esc(
+                    b.date.split("-")
+                        .reverse().join("/")
+                ),
+
+                esc(accountName(b.fund)),
+
+                b.rows.length,
+
+                `<span class="negative">
+                    ${money(out)}
+                </span>`,
+
+                `<span class="positive">
+                    ${money(incoming)}
+                </span>`,
+
+                balance(incoming - out),
+
+                `<button class="btn"
+                    data-edit-cash="${esc(b.id)}">
+                    Edit
+                </button>`
+            ];
+        });
+
+        $("cash-record-table").innerHTML = table(
+
+            [
+                "Trans ID",
+                "Date",
+                "Cash / Bank",
+                "Entries",
+                "Banam",
+                "Jama",
+                "Net Movement",
+                "Action"
+            ],
+
+            rows,
+
+            `<tr>
+
+                <td colspan="4">TOTAL</td>
+
+                <td class="negative">
+                    ${money(totalOut)}
+                </td>
+
+                <td class="positive">
+                    ${money(totalIn)}
+                </td>
+
+                <td>
+                    ${balance(totalIn - totalOut)}
+                </td>
+
+                <td></td>
+
+            </tr>`
+        );
+    }
+
+    $("cash-from").onchange = render;
+    $("cash-to").onchange = render;
+    $("cash-filter").onchange = render;
+    $("cash-search").oninput = render;
+
+    $("new-cash-book").onclick = () => cashForm();
+
+    render();
+}
+
+/* REGISTER CASH BOOK MODULE */
+
+pages.cashbook = () => cashForm();
+
+pages["cash-records"] = cashRecordsPage;
+
+document.addEventListener("click", e => {
+
+    const button = e.target.closest(
+        "[data-edit-cash]"
+    );
+
+    if (button) {
+
+        cashForm(button.dataset.editCash);
+    }
+});
