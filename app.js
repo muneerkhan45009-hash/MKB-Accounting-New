@@ -871,3 +871,681 @@ $("sync-status").textContent = "Local Mode";
 $("app-status").textContent = "Ready";
 
 homePage();
+
+/* =====================================
+   MKB ACCOUNTING
+   SALE ENTRY MODULE
+===================================== */
+
+function nextSaleNumber() {
+    return Math.max(
+        0,
+        ...db.sales.map(s => num(s.transNo))
+    ) + 1;
+}
+
+function saleForm(id = "") {
+
+    const old = db.sales.find(s => s.id === id);
+
+    const s = old || {
+        transNo: nextSaleNumber(),
+        date: today(),
+        customer: "",
+        vehicle: "",
+        mine: "1",
+        remarks: "",
+        rates: {...db.rates},
+        items: []
+    };
+
+    const customers = db.accounts
+        .filter(a => a.type === "Customer")
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+    content("SALE ENTRY", `
+
+        <form id="sale-form">
+
+            <div class="form-grid">
+
+                <div>
+                    <label>Trans ID</label>
+                    <input id="s-trans"
+                        value="${num(s.transNo)}" readonly>
+                </div>
+
+                <div>
+                    <label>Date</label>
+                    <input id="s-date" type="date"
+                        value="${esc(s.date)}" required>
+                </div>
+
+                <div>
+                    <label>Customer Name</label>
+                    <input id="s-customer"
+                        list="sale-customers"
+                        value="${esc(accountName(s.customer))}"
+                        autocomplete="off" required>
+
+                    <datalist id="sale-customers">
+                        ${customers.map(a => `
+                            <option value="${esc(a.name)}"></option>
+                        `).join("")}
+                    </datalist>
+                </div>
+
+                <div>
+                    <label>City Name</label>
+                    <input id="s-city" readonly>
+                </div>
+
+                <div>
+                    <label>Phone Number</label>
+                    <input id="s-phone" readonly>
+                </div>
+
+                <div>
+                    <label>Customer Balance</label>
+                    <div id="s-balance"
+                        style="padding:10px;background:#eef2f6;
+                        font-size:20px;font-weight:bold">
+                        0
+                    </div>
+                </div>
+
+                <div>
+                    <label>Vehicle Number</label>
+                    <input id="s-vehicle"
+                        value="${esc(s.vehicle)}" required>
+                </div>
+
+                <div>
+                    <label>Mine Number</label>
+                    <select id="s-mine">
+                        ${["1","2","1+2"].map(m => `
+                            <option ${String(s.mine) === m ?
+                                "selected" : ""}>${m}</option>
+                        `).join("")}
+                    </select>
+                </div>
+
+                <div>
+                    <label>Total Ton</label>
+                    <input id="s-total-ton" readonly>
+                </div>
+
+            </div>
+
+            <div class="table-wrap">
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>Item Name</th>
+                            <th>Ton</th>
+                            <th>Rate</th>
+                            <th>Amount</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="sale-items"></tbody>
+
+                </table>
+
+            </div>
+
+            <button type="button"
+                class="btn" id="add-sale-item">
+                + Add Item
+            </button>
+
+            <div class="form-grid" style="margin-top:20px">
+
+                <div>
+                    <label>Remarks</label>
+                    <textarea id="s-remarks">${esc(s.remarks)}</textarea>
+                </div>
+
+            </div>
+
+            <div class="table-wrap">
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>Particulars</th>
+                            <th>Rate / Ton</th>
+                            <th>Amount (Rs.)</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+
+                        <tr>
+                            <td><strong>Grand Total</strong></td>
+                            <td></td>
+                            <td id="s-gross" class="amount">0</td>
+                        </tr>
+
+                        ${Object.keys(taxNames).map(key => `
+                            <tr>
+                                <td>${esc(taxNames[key])}</td>
+
+                                <td>
+                                    <input
+                                        id="s-rate-${key}"
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        required
+                                        value="${num(s.rates?.[key])}">
+                                </td>
+
+                                <td id="s-tax-${key}"
+                                    class="amount">0</td>
+                            </tr>
+                        `).join("")}
+
+                    </tbody>
+
+                    <tfoot>
+                        <tr>
+                            <td colspan="2">SAAFI SALE</td>
+                            <td id="s-saafi"
+                                class="amount">0</td>
+                        </tr>
+                    </tfoot>
+
+                </table>
+
+            </div>
+
+            <div class="actions">
+
+                <button type="submit" class="save">
+                    ${old ? "Update" : "Save"}
+                </button>
+
+                <button type="button" id="s-refresh">
+                    Refresh
+                </button>
+
+                ${old ? `
+                    <button type="button"
+                        class="delete" id="s-delete">
+                        Delete
+                    </button>
+                ` : ""}
+
+                <button type="button" id="s-records">
+                    Sale Records
+                </button>
+
+            </div>
+
+        </form>
+    `);
+
+    function selectedCustomer() {
+
+        const name = $("s-customer")
+            .value.trim().toLowerCase();
+
+        return customers.find(
+            a => a.name.trim().toLowerCase() === name
+        );
+    }
+
+    function showCustomer() {
+
+        const a = selectedCustomer();
+
+        $("s-city").value = a?.city || "";
+        $("s-phone").value = a?.phone || "";
+
+        $("s-balance").innerHTML =
+            balance(a ? accountBalance(a.id) : 0);
+    }
+
+    function addItem(item = {}) {
+
+        const tr = document.createElement("tr");
+
+        const availableItems = [...db.items];
+
+        if (item.itemId && !availableItems.some(
+            i => i.id === item.itemId
+        )) {
+            availableItems.push({
+                id: item.itemId,
+                name: item.name || "Old Item",
+                rate: item.rate
+            });
+        }
+
+        tr.innerHTML = `
+
+            <td>
+                <select class="sale-item-name" required>
+                    <option value="">Select Item</option>
+
+                    ${availableItems.map(i => `
+                        <option value="${esc(i.id)}"
+                            ${i.id === item.itemId ?
+                                "selected" : ""}>
+                            ${esc(i.name)}
+                        </option>
+                    `).join("")}
+
+                </select>
+            </td>
+
+            <td>
+                <input class="sale-ton"
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    required
+                    value="${item.ton ?? ""}">
+            </td>
+
+            <td>
+                <input class="sale-rate"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value="${item.rate ?? ""}">
+            </td>
+
+            <td class="sale-amount amount">0</td>
+
+            <td>
+                <button type="button"
+                    class="btn delete remove-sale-item">
+                    X
+                </button>
+            </td>
+        `;
+
+        $("sale-items").appendChild(tr);
+
+        const select = tr.querySelector(".sale-item-name");
+
+        if (!item.itemId && db.items.length === 1) {
+            select.value = db.items[0].id;
+
+            tr.querySelector(".sale-rate").value =
+                db.items[0].rate || "";
+        }
+
+        select.onchange = () => {
+
+            const selected = db.items.find(
+                i => i.id === select.value
+            );
+
+            tr.querySelector(".sale-rate").value =
+                selected?.rate ?? "";
+
+            calculate();
+        };
+
+        tr.querySelector(".remove-sale-item").onclick = () => {
+
+            if ($("sale-items").children.length <= 1) {
+                alert("At least one item is required");
+                return;
+            }
+
+            tr.remove();
+            calculate();
+        };
+
+        tr.addEventListener("input", calculate);
+
+        calculate();
+    }
+
+    function readSale() {
+
+        const items = Array.from(
+            $("sale-items").querySelectorAll("tr")
+        ).map(tr => {
+
+            const select =
+                tr.querySelector(".sale-item-name");
+
+            return {
+                itemId: select.value,
+                name: select.selectedOptions[0]?.textContent.trim() || "",
+                ton: num(tr.querySelector(".sale-ton").value),
+                rate: num(tr.querySelector(".sale-rate").value)
+            };
+        });
+
+        const rates = {};
+
+        for (const key of Object.keys(taxNames)) {
+            rates[key] = num($("s-rate-" + key).value);
+        }
+
+        return {
+            ...s,
+            id: id || s.id || "",
+            transNo: num($("s-trans").value),
+            date: $("s-date").value,
+            customer: selectedCustomer()?.id || "",
+            vehicle: $("s-vehicle").value.trim(),
+            mine: $("s-mine").value,
+            remarks: $("s-remarks").value.trim(),
+            items,
+            rates
+        };
+    }
+
+    function calculate() {
+
+        const data = readSale();
+        const c = saleCalc(data);
+
+        $("s-total-ton").value =
+            Number(c.ton.toFixed(3));
+
+        $("s-gross").textContent = money(c.gross);
+
+        for (const key of Object.keys(taxNames)) {
+            $("s-tax-" + key).textContent =
+                money(c.taxes[key]);
+        }
+
+        $("s-saafi").innerHTML = balance(c.saafi);
+
+        Array.from(
+            $("sale-items").querySelectorAll("tr")
+        ).forEach(tr => {
+
+            const ton = num(
+                tr.querySelector(".sale-ton").value
+            );
+
+            const rate = num(
+                tr.querySelector(".sale-rate").value
+            );
+
+            tr.querySelector(".sale-amount").textContent =
+                money(round(ton * rate));
+        });
+    }
+
+    $("s-customer").oninput = showCustomer;
+    $("s-customer").onchange = showCustomer;
+
+    for (const key of Object.keys(taxNames)) {
+        $("s-rate-" + key).oninput = calculate;
+    }
+
+    $("add-sale-item").onclick = () => addItem();
+
+    $("s-refresh").onclick = () => {
+
+        if (confirm("Discard unsaved changes?")) {
+            saleForm(id);
+        }
+    };
+
+    $("s-records").onclick = saleRecordsPage;
+
+    if (old) {
+
+        $("s-delete").onclick = () => {
+
+            if (!confirm(
+                "Delete this sale and reverse its ledger postings?"
+            )) return;
+
+            if (changeData(
+                "Sale Deleted: " + s.transNo,
+                () => {
+                    db.sales = db.sales.filter(
+                        x => x.id !== id
+                    );
+                }
+            )) {
+                saleRecordsPage();
+            }
+        };
+    }
+
+    $("sale-form").onsubmit = e => {
+
+        e.preventDefault();
+
+        const data = readSale();
+
+        if (!data.customer) {
+            alert("Select a valid customer account");
+            return;
+        }
+
+        if (!data.date || !data.vehicle) {
+            alert("Enter date and vehicle number");
+            return;
+        }
+
+        if (!data.items.length ||
+            data.items.some(i =>
+                !i.itemId ||
+                !Number.isFinite(i.ton) ||
+                !Number.isFinite(i.rate) ||
+                i.ton <= 0 ||
+                i.rate < 0
+            )
+        ) {
+            alert("Check item, ton and rate");
+            return;
+        }
+
+        const c = saleCalc(data);
+
+        if (!Number.isFinite(c.gross) ||
+            !Number.isFinite(c.saafi)) {
+            alert("Invalid sale calculation");
+            return;
+        }
+
+        if (c.saafi < 0 && !confirm(
+            "Saafi amount is negative. Save this sale?"
+        )) return;
+
+        data.id = id || uid();
+
+        if (!old) {
+            data.transNo = nextSaleNumber();
+        }
+
+        data.ton = c.ton;
+        data.rate = data.items.length === 1
+            ? data.items[0].rate
+            : round(c.gross / c.ton);
+
+        const saved = changeData(
+            old
+                ? "Sale Updated: " + data.transNo
+                : "Sale Created: " + data.transNo,
+
+            () => {
+
+                if (old) {
+                    db.sales = db.sales.map(
+                        x => x.id === id ? data : x
+                    );
+                } else {
+                    db.sales.push(data);
+                }
+            }
+        );
+
+        if (saved) {
+            alert("Sale saved successfully");
+            saleForm();
+        }
+    };
+
+    if (s.items?.length) {
+        s.items.forEach(addItem);
+    } else if (old && s.ton) {
+        addItem({
+            itemId: db.items[0]?.id,
+            ton: s.ton,
+            rate: s.rate
+        });
+    } else {
+        addItem();
+    }
+
+    showCustomer();
+    calculate();
+}
+
+/* =====================================
+   SALE RECORDS
+===================================== */
+
+function saleRecordsPage() {
+
+    content("SALE RECORDS", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="sale-from" type="date">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="sale-to" type="date">
+            </div>
+
+            <div>
+                <label>Find Customer / Vehicle</label>
+                <input id="sale-search"
+                    placeholder="Search sale">
+            </div>
+
+        </div>
+
+        <div class="actions">
+            <button id="new-sale" class="save">
+                New Sale
+            </button>
+        </div>
+
+        <div id="sale-record-table"></div>
+    `);
+
+    function render() {
+
+        const from = $("sale-from").value;
+        const to = $("sale-to").value;
+
+        const q = $("sale-search")
+            .value.trim().toLowerCase();
+
+        const list = db.sales.filter(s => {
+
+            if (from && s.date < from) return false;
+            if (to && s.date > to) return false;
+
+            const text = (
+                accountName(s.customer) + " " +
+                (s.vehicle || "") + " " +
+                (s.transNo || "")
+            ).toLowerCase();
+
+            return text.includes(q);
+
+        }).sort((a, b) =>
+            String(b.date).localeCompare(String(a.date)) ||
+            num(b.transNo) - num(a.transNo)
+        );
+
+        let totalTon = 0;
+        let totalGross = 0;
+        let totalSaafi = 0;
+
+        const rows = list.map(s => {
+
+            const c = saleCalc(s);
+
+            totalTon += c.ton;
+            totalGross += c.gross;
+            totalSaafi += c.saafi;
+
+            return [
+                esc(s.transNo),
+                esc(s.date.split("-").reverse().join("/")),
+                esc(accountName(s.customer)),
+                esc(s.vehicle),
+                esc(s.mine),
+                Number(c.ton.toFixed(3)),
+                money(c.gross),
+                balance(c.saafi),
+
+                `<button class="btn"
+                    data-edit-sale="${esc(s.id)}">
+                    Edit
+                </button>`
+            ];
+        });
+
+        $("sale-record-table").innerHTML = table(
+            [
+                "Trans ID",
+                "Date",
+                "Customer",
+                "Vehicle",
+                "Mine",
+                "Ton",
+                "Grand Total",
+                "Saafi",
+                "Action"
+            ],
+            rows,
+            `<tr>
+                <td colspan="5">TOTAL</td>
+                <td>${Number(totalTon.toFixed(3))}</td>
+                <td>${money(totalGross)}</td>
+                <td>${balance(totalSaafi)}</td>
+                <td></td>
+            </tr>`
+        );
+    }
+
+    $("sale-from").onchange = render;
+    $("sale-to").onchange = render;
+    $("sale-search").oninput = render;
+
+    $("new-sale").onclick = () => saleForm();
+
+    render();
+}
+
+/* REGISTER SALE MODULE */
+
+pages.sale = () => saleForm();
+pages["sale-records"] = saleRecordsPage;
+
+document.addEventListener("click", e => {
+
+    const button = e.target.closest("[data-edit-sale]");
+
+    if (button) {
+        saleForm(button.dataset.editSale);
+    }
+});
