@@ -6974,3 +6974,315 @@ pages.utilities = function() {
         `
     );
 };
+
+/* =====================================
+   MKB ACCOUNTING
+   LEGACY LEDGER VERIFICATION
+===================================== */
+
+function legacyVerificationPage() {
+
+    const old = db.legacyArchive;
+
+    if (!old) {
+
+        content("OLD DATA VERIFICATION", `
+
+            <div class="panel">
+                Import old software data first.
+            </div>
+
+            <button class="btn"
+                data-page="old-data-import">
+                Import Old Data
+            </button>
+        `);
+
+        return;
+    }
+
+    const totals = {
+
+        ton: 0,
+        gross: 0,
+        royalty: 0,
+        fbr: 0,
+        baloch: 0,
+        jamadari: 0,
+        saafi: 0,
+        debit: 0,
+        credit: 0
+    };
+
+    const issues = [];
+
+    const accountIds = new Set(
+
+        old.accounts.map(a =>
+            String(a.ACID)
+        )
+    );
+
+    for (const s of old.sales) {
+
+        totals.ton += num(s.TotalQty);
+
+        totals.gross += num(s.GrandTotal);
+
+        totals.royalty += num(s.HRs);
+
+        totals.fbr += num(s.GovRs);
+
+        totals.baloch += num(s.BRs);
+
+        totals.jamadari += num(s.JamadarRs);
+
+        totals.saafi += num(s.Saafi);
+
+        const calculated = round(
+
+            num(s.GrandTotal) -
+
+            num(s.HRs) -
+
+            num(s.GovRs) -
+
+            num(s.BRs) -
+
+            num(s.JamadarRs)
+        );
+
+        if (
+            Math.abs(
+                calculated - num(s.Saafi)
+            ) > 0.005
+        ) {
+
+            issues.push([
+
+                "Sale " + s.TransID,
+
+                "Saafi difference",
+
+                round(
+                    calculated - num(s.Saafi)
+                )
+            ]);
+        }
+
+        if (
+            !accountIds.has(
+                String(s.CustomerID)
+            )
+        ) {
+
+            issues.push([
+
+                "Sale " + s.TransID,
+
+                "Customer account missing",
+
+                ""
+            ]);
+        }
+    }
+
+    for (const r of old.cashDetails) {
+
+        totals.debit += num(r.CBDDebit);
+
+        totals.credit += num(r.CBDCredit);
+
+        if (
+            !accountIds.has(
+                String(r.CBDAccountID)
+            )
+        ) {
+
+            issues.push([
+
+                "Cash " + r.CBTransID,
+
+                "Account missing",
+
+                ""
+            ]);
+        }
+    }
+
+    for (const b of old.cashBooks) {
+
+        const date =
+            String(b.CBDate).slice(0,10);
+
+        const rows = old.cashDetails.filter(r =>
+
+            String(r.CBDDate).slice(0,10)
+                === date
+        );
+
+        const debit = round(
+
+            rows.reduce(
+                (sum,r) =>
+                    sum + num(r.CBDDebit),0
+            )
+        );
+
+        const credit = round(
+
+            rows.reduce(
+                (sum,r) =>
+                    sum + num(r.CBDCredit),0
+            )
+        );
+
+        const debitDifference = round(
+
+            debit - num(b.CBTotalDebit)
+        );
+
+        const creditDifference = round(
+
+            credit - num(b.CBTotalCredit)
+        );
+
+        if (debitDifference !== 0) {
+
+            issues.push([
+
+                date,
+                "Cash debit difference",
+                debitDifference
+            ]);
+        }
+
+        if (creditDifference !== 0) {
+
+            issues.push([
+
+                date,
+                "Cash credit difference",
+                creditDifference
+            ]);
+        }
+    }
+
+    content("OLD DATA VERIFICATION", `
+
+        <div class="actions">
+
+            <button id="legacy-print">
+                PDF / Print
+            </button>
+
+            <button data-page="utilities">
+                Back
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    const rows = [
+
+        ["Total Accounts", old.accounts.length],
+
+        ["Dasti Accounts",
+            old.accounts.filter(a =>
+                a.ACType === "Dasti"
+            ).length],
+
+        ["Total Sales", old.sales.length],
+
+        ["Total Ton", totals.ton],
+
+        ["Gross Sale", money(totals.gross)],
+
+        ["Royalty", money(totals.royalty)],
+
+        ["FBR Tax", money(totals.fbr)],
+
+        ["Balouch Tax", money(totals.baloch)],
+
+        ["Jamadari", money(totals.jamadari)],
+
+        ["Saafi", money(totals.saafi)],
+
+        ["Cash Book Days",
+            old.cashBooks.length],
+
+        ["Cash Book Entries",
+            old.cashDetails.length],
+
+        ["Total Banam", money(totals.debit)],
+
+        ["Total Jama", money(totals.credit)]
+    ];
+
+    showReport(`
+
+        ${reportHeader(
+            "OLD SOFTWARE VERIFICATION"
+        )}
+
+        ${table(
+            ["Particulars","Total"],
+            rows
+        )}
+
+        <h3>Reconciliation Checks</h3>
+
+        ${issues.length ? table(
+
+            ["Reference","Issue","Difference"],
+
+            issues.map(r => r.map(esc))
+
+        ) : `
+
+            <p class="positive">
+                Selected reconciliation checks passed.
+            </p>
+
+        `}
+
+        <p>
+            Verification only.
+            No ledger entries have been posted.
+        </p>
+    `);
+
+    $("legacy-print").onclick = () =>
+
+        printCurrentReport(false);
+}
+
+pages["legacy-verification"] =
+    legacyVerificationPage;
+
+const mkbUtilitiesBeforeVerification =
+    pages.utilities;
+
+pages.utilities = function() {
+
+    mkbUtilitiesBeforeVerification();
+
+    $("page-content").insertAdjacentHTML(
+
+        "beforeend", `
+
+            <div class="actions">
+
+                <button class="btn"
+                    data-page="legacy-verification">
+
+                    Verify Old Software Data
+
+                </button>
+
+            </div>
+        `
+    );
+};
