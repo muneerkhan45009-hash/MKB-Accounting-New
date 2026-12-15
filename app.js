@@ -8571,3 +8571,456 @@ refreshDashboard();
     homePage();
 
 })();
+/* MKB - TAX ACCOUNT LEDGER REPORTS */
+
+(() => {
+
+    const titles = {
+        royalty:"ROYALTY TAX REPORT",
+        fbr:"FBR TAX REPORT",
+        baloch:"BALOUCH TAX REPORT",
+        jamadari:"JAMADARI REPORT"
+    };
+
+    const dateText = date =>
+        date
+            ? date.split("-").reverse().join("-")
+            : "";
+
+    const previousDate = date => {
+
+        if (!date) return "";
+
+        const d = new Date(date + "T00:00:00Z");
+
+        d.setUTCDate(d.getUTCDate() - 1);
+
+        return dateText(
+            d.toISOString().slice(0,10)
+        );
+    };
+
+    function taxLedger(kind) {
+
+        const title = titles[kind];
+
+        content(title, `
+
+            <div class="form-grid">
+
+                <div>
+                    <label>Date From</label>
+                    <input type="date" id="tl-from"
+                        value="${today().slice(0,7)}-01">
+                </div>
+
+                <div>
+                    <label>Date To</label>
+                    <input type="date" id="tl-to"
+                        value="${today()}">
+                </div>
+
+            </div>
+
+            <div class="actions">
+
+                <button class="save" id="tl-view">
+                    View
+                </button>
+
+                <button id="tl-print">
+                    PDF / Print
+                </button>
+
+                <button id="tl-export">
+                    Excel Export
+                </button>
+
+            </div>
+
+            <div id="report-result"></div>
+
+        `);
+
+        const headers = [
+            "Date",
+            "Ton",
+            "Detail",
+            "Banam",
+            "Jama",
+            "Balance"
+        ];
+
+        let exportRows = [];
+
+        function generate() {
+
+            const from = $("tl-from").value;
+            const to = $("tl-to").value;
+
+            if (from && to && from > to) {
+                alert("Check date range");
+                return false;
+            }
+
+            const account = getAccount(kind);
+
+            if (!account) {
+                alert("Tax account not found");
+                return false;
+            }
+
+            const entries = postings().filter(
+                p => p.account === kind
+            ).filter(
+                p => p.debit || p.credit
+            );
+
+            const sales = new Map(
+                db.sales.map(s => [s.id,s])
+            );
+
+            const cash = new Map(
+                db.cash.map(b => [b.id,b])
+            );
+
+            let opening = num(account.opening);
+
+            for (const p of entries) {
+
+                if (from && p.date < from) {
+
+                    opening += p.debit - p.credit;
+                }
+            }
+
+            opening = round(opening);
+
+            let running = opening;
+            let totalTon = 0;
+            let totalBanam = 0;
+            let totalJama = 0;
+
+            const rows = [[
+
+                previousDate(from),
+
+                0,
+
+                "<strong>Previous Balance</strong>",
+
+                0,
+
+                0,
+
+                balance(opening)
+
+            ]];
+
+            exportRows = [[
+
+                previousDate(from),
+                0,
+                "Previous Balance",
+                0,
+                0,
+                opening
+
+            ]];
+
+            for (const p of entries) {
+
+                if (from && p.date < from) continue;
+
+                if (to && p.date > to) continue;
+
+                const sale = sales.get(p.source);
+
+                const book = cash.get(p.source);
+
+                const ton = sale
+                    ? saleCalc(sale).ton
+                    : 0;
+
+                const detail = sale
+
+                    ? sale.vehicle ||
+                      "Sale " + sale.transNo
+
+                    : (
+                        p.debit > 0
+                            ? "Tax Payment"
+                            : "Tax Adjustment"
+                      ) +
+
+                      (
+                        book
+                            ? " - CB " + book.transNo
+                            : ""
+                      );
+
+                totalTon += ton;
+
+                totalBanam += p.debit;
+
+                totalJama += p.credit;
+
+                running = round(
+
+                    running +
+                    p.debit -
+                    p.credit
+                );
+
+                rows.push([
+
+                    esc(dateText(p.date)),
+
+                    Number(ton.toFixed(3)),
+
+                    esc(detail),
+
+                    money(p.debit),
+
+                    money(p.credit),
+
+                    balance(running)
+
+                ]);
+
+                exportRows.push([
+
+                    dateText(p.date),
+                    ton,
+                    detail,
+                    p.debit,
+                    p.credit,
+                    running
+
+                ]);
+            }
+
+            totalTon =
+                Math.round(totalTon * 1000) / 1000;
+
+            totalBanam = round(totalBanam);
+
+            totalJama = round(totalJama);
+
+            exportRows.push([
+
+                "TOTAL",
+                totalTon,
+                "",
+                totalBanam,
+                totalJama,
+                running
+
+            ]);
+
+            showReport(`
+
+                <style>
+
+                    .mkb-tax-sheet {
+                        max-width:850px;
+                        margin:12px auto;
+                        padding:16px;
+                        box-sizing:border-box;
+                        background:#fff;
+                        color:#14253d;
+                        border:1px solid #b7c2d0;
+                    }
+
+                    .mkb-tax-head {
+                        text-align:center;
+                        border:2px solid #193b60;
+                        padding:9px;
+                        margin-bottom:12px;
+                    }
+
+                    .mkb-tax-head h2,
+                    .mkb-tax-head h3 {
+                        margin:3px 0;
+                        color:#193b60;
+                    }
+
+                    .mkb-tax-period {
+                        text-align:right;
+                        line-height:1.6;
+                        margin-bottom:10px;
+                    }
+
+                    .mkb-tax-sheet table {
+                        width:100%;
+                        border-collapse:collapse;
+                        min-width:540px;
+                    }
+
+                    .mkb-tax-sheet th,
+                    .mkb-tax-sheet td {
+                        border:1px solid #9eabb9;
+                        padding:6px 8px;
+                        font-size:13px;
+                        text-align:right;
+                        white-space:nowrap;
+                    }
+
+                    .mkb-tax-sheet th {
+                        background:#193b60;
+                        color:white;
+                        font-weight:600;
+                    }
+
+                    .mkb-tax-sheet th:nth-child(3),
+                    .mkb-tax-sheet td:nth-child(3) {
+                        text-align:left;
+                    }
+
+                    .mkb-tax-sheet tfoot td {
+                        background:#e5ebf2;
+                        font-weight:bold;
+                    }
+
+                    @media(max-width:600px) {
+
+                        .mkb-tax-sheet {
+                            padding:8px;
+                        }
+
+                        .mkb-tax-sheet th,
+                        .mkb-tax-sheet td {
+                            font-size:13px;
+                        }
+                    }
+
+                    @media print {
+
+                        .mkb-tax-sheet {
+                            width:100%;
+                            max-width:none;
+                            border:none;
+                            padding:0;
+                            margin:0;
+                        }
+
+                        .mkb-tax-sheet table {
+                            min-width:0!important;
+                        }
+
+                        .mkb-tax-sheet th,
+                        .mkb-tax-sheet td {
+                            font-size:10pt;
+                            white-space:normal;
+                        }
+
+                        .mkb-tax-sheet thead {
+                            display:table-header-group;
+                        }
+                    }
+
+                </style>
+
+                <div class="mkb-tax-sheet">
+
+                    <div class="mkb-tax-head">
+
+                        <h2>MKB</h2>
+
+                        <div>
+                            MANZOOR KHAN AND BROTHER'S
+                        </div>
+
+                        <h3>${esc(title)}</h3>
+
+                    </div>
+
+                    <div class="mkb-tax-period">
+
+                        <strong>Date From:</strong>
+
+                        ${esc(
+                            dateText(from) || "Beginning"
+                        )}
+
+                        <br>
+
+                        <strong>Date To:</strong>
+
+                        ${esc(
+                            dateText(to) || "All dates"
+                        )}
+
+                    </div>
+
+                    ${table(headers,rows,`
+
+                        <tr>
+
+                            <td>TOTAL</td>
+
+                            <td>${totalTon}</td>
+
+                            <td></td>
+
+                            <td>
+                                ${money(totalBanam)}
+                            </td>
+
+                            <td>
+                                ${money(totalJama)}
+                            </td>
+
+                            <td>
+                                ${balance(running)}
+                            </td>
+
+                        </tr>
+
+                    `)}
+
+                </div>
+
+            `);
+
+            return true;
+        }
+
+        $("tl-view").onclick = generate;
+
+        $("tl-from").onchange = generate;
+
+        $("tl-to").onchange = generate;
+
+        $("tl-print").onclick = () => {
+
+            if (generate()) {
+
+                printCurrentReport();
+            }
+        };
+
+        $("tl-export").onclick = () => {
+
+            if (generate()) {
+
+                downloadCSV(
+
+                    kind+"-ledger-"+today()+".csv",
+
+                    headers,
+
+                    exportRows
+                );
+            }
+        };
+
+        generate();
+    }
+
+    Object.keys(titles).forEach(kind => {
+
+        pages[kind] = () => taxLedger(kind);
+    });
+
+})();
