@@ -1,0 +1,165 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#10243e">
+    <title>MKB Accounting</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="manifest" href="manifest.json">
+</head>
+
+<body>
+
+<header class="topbar">
+    <div class="brand">
+        <img src="logo.png" alt="MKB Logo">
+        <div>
+            <h1>MANZOOR KHAN AND BROTHER'S</h1>
+            <span>MKB ACCOUNTING</span>
+        </div>
+    </div>
+
+    <div id="sync-status">Offline</div>
+</header>
+
+<nav class="main-menu">
+
+    <div class="menu">
+        <button data-page="home">Home</button>
+    </div>
+
+    <div class="menu">
+        <button>File</button>
+        <div class="dropdown">
+            <button data-page="backup">Backup</button>
+            <button data-page="restore">Restore</button>
+            <button data-page="settings">Settings</button>
+        </div>
+    </div>
+
+    <div class="menu">
+        <button>Master</button>
+        <div class="dropdown">
+            <button data-page="new-account">New Account</button>
+            <button data-page="accounts">Account List</button>
+            <button data-page="cities">City Master</button>
+            <button data-page="items">Item Master</button>
+        </div>
+    </div>
+
+    <div class="menu">
+        <button>Sale</button>
+        <div class="dropdown">
+            <button data-page="sale">Sale Entry</button>
+            <button data-page="sale-records">Sale Records</button>
+        </div>
+    </div>
+
+    <div class="menu">
+        <button>CashBook</button>
+        <div class="dropdown">
+            <button data-page="cashbook">Daily Cash Book</button>
+            <button data-page="cash-records">Cash Book Records</button>
+        </div>
+    </div>
+
+    <div class="menu">
+        <button>Reports</button>
+        <div class="dropdown">
+            <button data-page="ledger">Account Ledger</button>
+            <button data-page="customer-balance">Customer Balance</button>
+            <button data-page="cash-report">Cash Book Report</button>
+            <button data-page="sale-report">Sale Report</button>
+            <button data-page="royalty">Royalty Report</button>
+            <button data-page="fbr">FBR Tax Report</button>
+            <button data-page="baloch">Balouch Tax Report</button>
+            <button data-page="jamadari">Jamadari Report</button>
+            <button data-page="saafi">Saafi Report</button>
+            <button data-page="profit-loss">Profit & Loss</button>
+            <button data-page="balance-sheet">Balance Sheet</button>
+        </div>
+    </div>
+
+</nav>
+
+<main id="app">
+
+    <section id="home-page">
+
+        <div class="dashboard">
+
+            <div class="summary-card">
+                <span>Cash Balance</span>
+                <h2 id="cash-balance">0</h2>
+            </div>
+
+            <div class="summary-card">
+                <span>Total Receivable</span>
+                <h2 id="receivable-balance">0</h2>
+            </div>
+
+            <div class="summary-card">
+                <span>Total Payable</span>
+                <h2 id="payable-balance">0</h2>
+            </div>
+
+        </div>
+
+        <div class="home-logo">
+            <img src="logo.png" alt="MKB Accounting">
+            <h2>MKB ACCOUNTING</h2>
+            <p>Coal Mine & General Business</p>
+        </div>
+
+        <div class="mobile-dashboard">
+            <button data-page="new-account">New Account</button>
+            <button data-page="accounts">Accounts</button>
+            <button data-page="sale">Sale Entry</button>
+            <button data-page="cashbook">Cash Book</button>
+            <button data-page="ledger">Ledger</button>
+            <button data-page="customer-balance">Balances</button>
+            <button data-page="sale-report">Sale Report</button>
+            <button data-page="cash-report">Cash Report</button>
+            <button data-page="backup">Backup</button>
+        </div>
+
+    </section>
+
+    <section id="work-page" hidden>
+
+        <div class="page-header">
+            <h2 id="page-title"></h2>
+            <button data-page="home">Close</button>
+        </div>
+
+        <div id="page-content"></div>
+
+    </section>
+
+</main>
+
+<div id="print-area"></div>
+
+<dialog id="app-dialog">
+    <div id="dialog-content"></div>
+</dialog>
+
+<nav class="mobile-bottom-nav">
+    <button data-page="home">Home</button>
+    <button data-page="cashbook">Cash</button>
+    <button data-page="sale">Sale</button>
+    <button data-page="reports">Reports</button>
+</nav>
+
+<footer class="statusbar">
+    <span>MKB Accounting</span>
+    <span id="app-status">Ready</span>
+    <span id="current-date"></span>
+</footer>
+
+<script src="app.js" defer></script>
+
+</body>
+</html>
