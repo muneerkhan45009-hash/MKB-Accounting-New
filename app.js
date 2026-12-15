@@ -5481,3 +5481,1027 @@ pages.reports = function() {
         </div>
     `);
 };
+
+/* =====================================
+   MKB ACCOUNTING
+   BACKUP, RESTORE & ENTRY HISTORY
+===================================== */
+
+function downloadBackup(data, prefix = "MKB-Backup") {
+
+    const stamp = new Date().toISOString()
+        .replace(/[:.]/g, "-");
+
+    const blob = new Blob(
+
+        [JSON.stringify(data, null, 2)],
+
+        {type: "application/json"}
+    );
+
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+
+    link.href = url;
+
+    link.download =
+        prefix + "-" + stamp + ".json";
+
+    document.body.appendChild(link);
+
+    link.click();
+    link.remove();
+
+    setTimeout(() => {
+
+        URL.revokeObjectURL(url);
+
+    }, 2000);
+}
+
+/* =====================================
+   BACKUP PAGE
+===================================== */
+
+function advancedBackupPage() {
+
+    content("DATA BACKUP", `
+
+        <div class="panel">
+
+            <h3>Complete Data Backup</h3>
+
+            <p>
+                Download all accounts, sales,
+                cash book entries, settings,
+                partners and entry history.
+            </p>
+
+        </div>
+
+        <div class="form-grid">
+
+            <div class="panel">
+                <label>Total Accounts</label>
+                <h2>${db.accounts.length}</h2>
+            </div>
+
+            <div class="panel">
+                <label>Sale Records</label>
+                <h2>${db.sales.length}</h2>
+            </div>
+
+            <div class="panel">
+                <label>Cash Book Records</label>
+                <h2>${db.cash.length}</h2>
+            </div>
+
+            <div class="panel">
+                <label>Cash Book Entries</label>
+
+                <h2>
+                    ${db.cash.reduce(
+                        (sum,b) =>
+                            sum + b.rows.length,0
+                    )}
+                </h2>
+            </div>
+
+            <div class="panel">
+                <label>Last Backup Requested</label>
+
+                <p>
+                    ${esc(
+                        localStorage.getItem(
+                            KEY + "_LAST_BACKUP"
+                        ) || "Not available"
+                    )}
+                </p>
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="download-full-backup">
+
+                Download Backup
+
+            </button>
+
+            <button data-page="restore">
+
+                Restore Backup
+
+            </button>
+
+            <button data-page="history">
+
+                Entry History
+
+            </button>
+
+        </div>
+
+        <div class="panel">
+
+            <strong>Backup Instructions</strong>
+
+            <p>
+                Desktop: Keep a copy in your
+                MKB Accounting Backup folder.
+            </p>
+
+            <p>
+                Mobile: Keep a copy in Downloads
+                or another safe folder.
+            </p>
+
+            <p>
+                Do not upload accounting backups
+                to a public GitHub repository.
+            </p>
+
+        </div>
+    `);
+
+    $("download-full-backup").onclick = () => {
+
+        getPartners();
+
+        downloadBackup(db);
+
+        localStorage.setItem(
+
+            KEY + "_LAST_BACKUP",
+
+            new Date().toLocaleString("en-PK")
+        );
+
+        advancedBackupPage();
+    };
+}
+
+/* =====================================
+   BACKUP VALIDATION
+===================================== */
+
+function validateBackup(data) {
+
+    function check(condition, message) {
+
+        if (!condition) {
+            throw new Error(message);
+        }
+    }
+
+    function validAmount(value) {
+
+        return typeof value === "number" &&
+            Number.isFinite(value) &&
+            Math.abs(value) <= 1e12;
+    }
+
+    function validDate(value) {
+
+        if (
+            typeof value !== "string" ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(value)
+        ) return false;
+
+        const d = new Date(value + "T00:00:00Z");
+
+        return Number.isFinite(d.getTime()) &&
+            d.toISOString().slice(0,10) === value;
+    }
+
+    function uniqueIds(list, name) {
+
+        const ids = new Set();
+
+        for (const item of list) {
+
+            check(
+                item &&
+                typeof item.id === "string" &&
+                item.id.length > 0,
+
+                "Invalid ID in " + name
+            );
+
+            check(
+                !ids.has(item.id),
+                "Duplicate ID in " + name
+            );
+
+            ids.add(item.id);
+        }
+
+        return ids;
+    }
+
+    check(
+        data &&
+        typeof data === "object" &&
+        !Array.isArray(data),
+
+        "Invalid backup file"
+    );
+
+    check(
+        data.version === 1,
+        "Unsupported backup version"
+    );
+
+    for (const key of [
+
+        "accounts",
+        "sales",
+        "cash",
+        "cities",
+        "items",
+        "history"
+
+    ]) {
+
+        check(
+            Array.isArray(data[key]),
+            "Missing or invalid " + key
+        );
+    }
+
+    const accountIds =
+        uniqueIds(data.accounts, "accounts");
+
+    uniqueIds(data.sales, "sales");
+    uniqueIds(data.cash, "cash book");
+    uniqueIds(data.items, "items");
+
+    const accountMap = new Map(
+
+        data.accounts.map(a => [a.id,a])
+    );
+
+    const names = new Set();
+
+    for (const a of data.accounts) {
+
+        check(
+
+            typeof a.name === "string" &&
+            a.name.trim().length > 0,
+
+            "Invalid account name"
+        );
+
+        check(
+
+            accountTypes.includes(a.type),
+
+            "Invalid account type: " + a.name
+        );
+
+        check(
+
+            validAmount(a.opening),
+
+            "Invalid opening balance: " + a.name
+        );
+
+        const name =
+            a.name.trim().toLowerCase();
+
+        check(
+            !names.has(name),
+            "Duplicate account: " + a.name
+        );
+
+        names.add(name);
+    }
+
+    const requiredAccounts = {
+
+        cash: "Cash",
+        mcb: "Bank",
+        meezan: "Bank",
+        royalty: "Payable",
+        fbr: "Payable",
+        baloch: "Payable",
+        jamadari: "Payable",
+        saafi: "Income"
+    };
+
+    for (const [id,type] of
+        Object.entries(requiredAccounts)) {
+
+        check(
+
+            accountMap.get(id)?.type === type,
+
+            "Missing or invalid system account: " + id
+        );
+    }
+
+    check(
+
+        data.rates &&
+        typeof data.rates === "object",
+
+        "Missing tax settings"
+    );
+
+    for (const key of Object.keys(taxNames)) {
+
+        check(
+
+            validAmount(data.rates[key]) &&
+            data.rates[key] >= 0,
+
+            "Invalid tax setting: " + key
+        );
+    }
+
+    for (const item of data.items) {
+
+        check(
+
+            typeof item.name === "string" &&
+            item.name.trim() &&
+            validAmount(item.rate) &&
+            item.rate >= 0,
+
+            "Invalid item master record"
+        );
+    }
+
+    for (const s of data.sales) {
+
+        check(
+
+            validDate(s.date),
+
+            "Invalid sale date"
+        );
+
+        check(
+
+            accountIds.has(s.customer) &&
+            accountMap.get(s.customer).type === "Customer",
+
+            "Sale customer account missing or invalid"
+        );
+
+        check(
+
+            Number.isSafeInteger(s.transNo) &&
+            s.transNo > 0,
+
+            "Invalid sale transaction number"
+        );
+
+        check(
+
+            Array.isArray(s.items) &&
+            s.items.length > 0,
+
+            "Sale items missing"
+        );
+
+        for (const item of s.items) {
+
+            check(
+
+                validAmount(item.ton) &&
+                item.ton > 0 &&
+                validAmount(item.rate) &&
+                item.rate >= 0,
+
+                "Invalid sale quantity or rate"
+            );
+        }
+
+        check(
+            s.rates &&
+            typeof s.rates === "object",
+            "Sale tax rates missing"
+        );
+
+        for (const key of Object.keys(taxNames)) {
+
+            check(
+
+                validAmount(s.rates[key]) &&
+                s.rates[key] >= 0,
+
+                "Invalid historical tax rate"
+            );
+        }
+
+        const c = saleCalc(s);
+
+        check(
+
+            validAmount(c.gross) &&
+            validAmount(c.totalTax) &&
+            validAmount(c.saafi),
+
+            "Invalid calculated sale amount"
+        );
+    }
+
+    for (const b of data.cash) {
+
+        check(
+
+            validDate(b.date),
+
+            "Invalid cash book date"
+        );
+
+        check(
+
+            ["Cash","Bank"].includes(
+                accountMap.get(b.fund)?.type
+            ),
+
+            "Invalid cash or bank account"
+        );
+
+        check(
+
+            Number.isSafeInteger(b.transNo) &&
+            b.transNo > 0,
+
+            "Invalid cash book transaction number"
+        );
+
+        check(
+
+            Array.isArray(b.rows) &&
+            b.rows.length > 0,
+
+            "Cash book entries missing"
+        );
+
+        for (const r of b.rows) {
+
+            check(
+
+                accountIds.has(r.account) &&
+                r.account !== b.fund,
+
+                "Invalid cash book entry account"
+            );
+
+            check(
+
+                validAmount(r.out) &&
+                validAmount(r.in) &&
+                r.out >= 0 &&
+                r.in >= 0,
+
+                "Invalid cash book amount"
+            );
+
+            check(
+
+                (r.out > 0 && r.in === 0) ||
+                (r.in > 0 && r.out === 0),
+
+                "Invalid Banam / Jama entry"
+            );
+        }
+    }
+
+    if (data.partners !== undefined) {
+
+        check(
+
+            Array.isArray(data.partners) &&
+            data.partners.length > 0,
+
+            "Invalid partners"
+        );
+
+        uniqueIds(data.partners, "partners");
+
+        let total = 0;
+
+        for (const p of data.partners) {
+
+            check(
+
+                typeof p.name === "string" &&
+                p.name.trim() &&
+                validAmount(p.percent) &&
+                p.percent >= 0 &&
+                p.percent <= 100,
+
+                "Invalid partner details"
+            );
+
+            total += p.percent;
+        }
+
+        check(
+
+            Math.abs(total - 100) < 0.000001,
+
+            "Partner shares must total 100%"
+        );
+    }
+
+    return true;
+}
+
+/* =====================================
+   RESTORE BACKUP
+===================================== */
+
+function restorePage() {
+
+    content("RESTORE BACKUP", `
+
+        <div class="panel">
+
+            <h3>Select Backup File</h3>
+
+            <p>
+                Select a JSON backup created
+                by the new MKB Accounting software.
+            </p>
+
+            <input id="restore-file"
+                type="file"
+                accept=".json,application/json">
+
+        </div>
+
+        <div id="restore-preview"></div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="restore-confirm"
+                disabled>
+
+                Restore Complete Data
+
+            </button>
+
+            <button data-page="backup">
+
+                Cancel
+
+            </button>
+
+        </div>
+
+        <p class="negative">
+
+            Restore will replace the current
+            data on this device.
+
+        </p>
+    `);
+
+    let candidate = null;
+
+    const fileInput = $("restore-file");
+    const preview = $("restore-preview");
+    const confirmButton = $("restore-confirm");
+
+    let selection = 0;
+
+    fileInput.onchange = async () => {
+
+        const currentSelection = ++selection;
+
+        candidate = null;
+        confirmButton.disabled = true;
+
+        const file = fileInput.files[0];
+
+        if (!file) {
+
+            preview.innerHTML = "";
+            return;
+        }
+
+        try {
+
+            if (file.size > 20 * 1024 * 1024) {
+
+                throw new Error(
+                    "Backup file is too large"
+                );
+            }
+
+            const data = JSON.parse(
+                await file.text()
+            );
+
+            if (
+                currentSelection !== selection ||
+                !fileInput.isConnected
+            ) return;
+
+            validateBackup(data);
+
+            candidate = data;
+
+            preview.innerHTML = `
+
+                <div class="panel">
+
+                    <h3 class="positive">
+                        Backup Structure Valid
+                    </h3>
+
+                    <p>
+                        File: ${esc(file.name)}
+                    </p>
+
+                    <p>
+                        Accounts:
+                        ${data.accounts.length}
+                    </p>
+
+                    <p>
+                        Sales:
+                        ${data.sales.length}
+                    </p>
+
+                    <p>
+                        Cash Books:
+                        ${data.cash.length}
+                    </p>
+
+                    <p>
+                        Partners:
+                        ${data.partners?.length || 0}
+                    </p>
+
+                </div>
+            `;
+
+            confirmButton.disabled = false;
+
+        } catch(error) {
+
+            if (
+                currentSelection !== selection ||
+                !fileInput.isConnected
+            ) return;
+
+            preview.innerHTML = `
+
+                <div class="panel negative">
+
+                    ${esc(error.message)}
+
+                    <p>
+                        Existing data has not
+                        been changed.
+                    </p>
+
+                </div>
+            `;
+        }
+    };
+
+    confirmButton.onclick = () => {
+
+        if (!candidate) return;
+
+        if (!confirm(
+
+            "Restore will replace all current data. Continue?"
+
+        )) return;
+
+        try {
+
+            validateBackup(candidate);
+
+            downloadBackup(
+
+                db,
+
+                "MKB-Before-Restore"
+            );
+
+        } catch(error) {
+
+            alert(error.message);
+            return;
+        }
+
+        if (!confirm(
+
+            "Check that the safety backup has downloaded. Restore now?"
+
+        )) return;
+
+        const previous = db;
+
+        const restored = JSON.parse(
+            JSON.stringify(candidate)
+        );
+
+        restored.history.push({
+
+            id: uid(),
+
+            date: new Date().toISOString(),
+
+            action: "Complete Backup Restored"
+        });
+
+        try {
+
+            localStorage.setItem(
+
+                KEY,
+
+                JSON.stringify(restored)
+            );
+
+        } catch(error) {
+
+            db = previous;
+
+            alert(
+                "Restore failed. Existing data was not replaced."
+            );
+
+            return;
+        }
+
+        db = restored;
+
+        alert("Backup restored successfully");
+
+        location.reload();
+    };
+}
+
+/* =====================================
+   ENTRY HISTORY
+===================================== */
+
+function historyPage() {
+
+    content("ENTRY HISTORY", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="history-from"
+                    type="date">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="history-to"
+                    type="date"
+                    value="${today()}">
+            </div>
+
+            <div>
+                <label>Find Activity</label>
+                <input id="history-search"
+                    placeholder="Sale, Cash, Account">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="history-export">
+
+                Excel Export
+
+            </button>
+
+            <button data-page="sale-records">
+                Correct Sale Entry
+            </button>
+
+            <button data-page="cash-records">
+                Correct Cash Entry
+            </button>
+
+            <button data-page="accounts">
+                Correct Account
+            </button>
+
+        </div>
+
+        <div id="history-result"></div>
+    `);
+
+    let rawRows = [];
+
+    function render() {
+
+        const from = $("history-from").value;
+        const to = $("history-to").value;
+
+        const q = $("history-search")
+            .value.trim().toLowerCase();
+
+        const list = [...db.history]
+
+            .filter(h => {
+
+                const d = new Date(h.date);
+
+                if (!Number.isFinite(
+                    d.getTime()
+                )) return false;
+
+                const localDate =
+
+                    d.getFullYear() + "-" +
+
+                    String(d.getMonth()+1)
+                        .padStart(2,"0") + "-" +
+
+                    String(d.getDate())
+                        .padStart(2,"0");
+
+                if (from && localDate < from) {
+                    return false;
+                }
+
+                if (to && localDate > to) {
+                    return false;
+                }
+
+                return String(h.action || "")
+                    .toLowerCase().includes(q);
+            })
+
+            .sort((a,b) =>
+
+                String(b.date).localeCompare(
+                    String(a.date)
+                )
+            );
+
+        rawRows = list.map((h,i) => [
+
+            i + 1,
+
+            new Date(h.date)
+                .toLocaleDateString("en-GB"),
+
+            new Date(h.date)
+                .toLocaleTimeString("en-GB"),
+
+            h.action
+        ]);
+
+        $("history-result").innerHTML = table(
+
+            [
+                "Sr.",
+                "Date",
+                "Time",
+                "Activity"
+            ],
+
+            rawRows.map(row => row.map(esc))
+        );
+    }
+
+    $("history-from").onchange = render;
+    $("history-to").onchange = render;
+    $("history-search").oninput = render;
+
+    $("history-export").onclick = () => {
+
+        render();
+
+        downloadCSV(
+
+            "Entry-History-" + today() + ".csv",
+
+            ["Sr.","Date","Time","Activity"],
+
+            rawRows
+        );
+    };
+
+    render();
+}
+
+/* =====================================
+   MOBILE & DESKTOP UTILITIES
+===================================== */
+
+function utilitiesPage() {
+
+    const options = [
+
+        ["backup","Data Backup"],
+
+        ["restore","Restore Backup"],
+
+        ["history","Entry History"],
+
+        ["settings","Tax Settings"],
+
+        ["cities","City Master"],
+
+        ["items","Item Master"],
+
+        ["partners","Partner Master"],
+
+        ["sale-records","Sale Records"],
+
+        ["cash-records","Cash Book Records"]
+    ];
+
+    content("TOOLS & SETTINGS", `
+
+        <div class="form-grid">
+
+            ${options.map(([page,name]) => `
+
+                <button class="btn"
+                    style="min-height:60px"
+                    data-page="${esc(page)}">
+
+                    ${esc(name)}
+
+                </button>
+
+            `).join("")}
+
+        </div>
+    `);
+}
+
+/* REGISTER MODULES */
+
+pages.backup = advancedBackupPage;
+
+pages.restore = restorePage;
+
+pages.history = historyPage;
+
+pages.utilities = utilitiesPage;
+
+/* DESKTOP FILE MENU */
+
+const mkbFileMenu = Array.from(
+
+    document.querySelectorAll(".menu")
+
+).find(menu =>
+
+    menu.firstElementChild?.textContent.trim()
+        === "File"
+);
+
+if (mkbFileMenu) {
+
+    mkbFileMenu.querySelector(".dropdown")
+        .insertAdjacentHTML("beforeend", `
+
+            <button data-page="history">
+                Entry History
+            </button>
+
+            <button data-page="utilities">
+                Tools & Settings
+            </button>
+
+        `);
+}
+
+/* MOBILE TOOLS BUTTON */
+
+const mkbMobileDashboard =
+    document.querySelector(".mobile-dashboard");
+
+if (mkbMobileDashboard) {
+
+    mkbMobileDashboard.insertAdjacentHTML(
+        "beforeend", `
+
+            <button data-page="utilities">
+
+                Tools & Settings
+
+            </button>
+
+        `
+    );
+}
