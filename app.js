@@ -7568,3 +7568,1006 @@ refreshDashboard = function() {
 };
 
 refreshDashboard();
+/* MKB - STEP 20: HISTORICAL DATA MIGRATION */
+
+(() => {
+    if (window.mkbMigration20) return;
+    window.mkbMigration20 = true;
+
+    const JOURNAL = "legacy-journal";
+
+    const previousPostings = postings;
+    const previousName = accountName;
+    const previousValidate = validateBackup;
+    const previousSaleForm = saleForm;
+    const previousCashForm = cashForm;
+    const previousDashboard = refreshDashboard;
+    const previousUtilities = pages.utilities;
+    const previousCashRecords = pages["cash-records"];
+
+    accountName = id =>
+        id === JOURNAL
+            ? "Historical Journal"
+            : previousName(id);
+
+    postings = () =>
+        previousPostings().filter(
+            p => p.account !== JOURNAL
+        );
+
+    validateBackup = function(data) {
+        for (const b of data.cash || []) {
+            if (
+                b.legacyDirect &&
+                (
+                    b.fund !== JOURNAL ||
+                    !data.legacyArchive ||
+                    !data.legacyMigration
+                )
+            ) {
+                throw Error("Invalid historical cash book");
+            }
+
+            if (!b.legacyDirect && b.fund === JOURNAL) {
+                throw Error("Invalid fund");
+            }
+        }
+
+        return previousValidate({
+            ...data,
+            cash: data.cash.map(b =>
+                b.legacyDirect
+                    ? {...b, fund:"cash"}
+                    : b
+            )
+        });
+    };
+
+    refreshDashboard = function() {
+        previousDashboard();
+
+        let receivable = 0;
+        let payable = 0;
+
+        for (const a of db.accounts) {
+            if (a.type === "Dasti") {
+                const b = accountBalance(a.id);
+
+                if (b > 0) receivable += b;
+                else payable += -b;
+            }
+        }
+
+        const all = db.accounts.map(a => ({
+            type:a.type,
+            b:accountBalance(a.id)
+        }));
+
+        $("receivable-balance").innerHTML = balance(
+            receivable +
+            all.filter(a =>
+                a.type === "Customer" && a.b > 0
+            ).reduce((n,a)=>n+a.b,0)
+        );
+
+        $("payable-balance").innerHTML = balance(
+            -payable +
+            all.filter(a =>
+                ["Customer","Supplier","Payable"]
+                    .includes(a.type) && a.b < 0
+            ).reduce((n,a)=>n+a.b,0)
+        );
+
+        if (getAccount("cash")?.openingUnverified) {
+            $("cash-balance").innerHTML +=
+                "<small style='display:block'>Opening not verified</small>";
+        }
+    };
+
+    function convert(old) {
+        const keys = [
+            "accounts",
+            "sales",
+            "saleDetails",
+            "cashBooks",
+            "cashDetails"
+        ];
+
+        if (
+            !old ||
+            keys.some(k => !Array.isArray(old[k]))
+        ) {
+            throw Error("Incomplete original archive");
+        }
+
+        const d = initialData();
+        const ids = new Map();
+
+        const system = {
+            "1":"royalty",
+            "2":"fbr",
+            "3":"baloch",
+            "4":"jamadari",
+            "5":"saafi",
+            "6":"mcb",
+            "28":"meezan"
+        };
+
+        const str = v =>
+            String(v ?? "").trim().replace(/^NULL$/i,"");
+
+        const n = v => {
+            if (
+                v === "" ||
+                v == null ||
+                !Number.isFinite(Number(v))
+            ) {
+                throw Error("Invalid original amount");
+            }
+
+            return Number(v);
+        };
+
+        const dt = v => String(v).slice(0,10);
+
+        const sum = (r,k) =>
+            round(r.reduce((t,x)=>t+n(x[k]),0));
+
+        const accounts = old.accounts.map(a => {
+
+            const legacyId = str(a.ACID);
+
+            const id =
+                system[legacyId] ||
+                "sql-account-" + legacyId;
+
+            if (!legacyId || ids.has(legacyId)) {
+                throw Error("Duplicate account ID");
+            }
+
+            ids.set(legacyId,id);
+
+            return {
+                id,
+                legacyId,
+                legacyType:str(a.ACType),
+                name:str(a.ACName),
+
+                type:d.accounts.find(
+                    x=>x.id===id
+                )?.type || str(a.ACType),
+
+                city:str(a.ACCityName),
+                phone:str(a.ACPhone),
+
+                opening:round(
+                    n(a.ACCredit)-n(a.ACDebit)
+                ),
+
+                remarks:"Original SQL account"
+            };
+        });
+
+        d.accounts = [
+            ...accounts,
+            ...d.accounts.filter(
+                a=>!accounts.some(x=>x.id===a.id)
+            )
+        ];
+
+        d.accounts.find(
+            a=>a.id==="cash"
+        ).openingUnverified = true;
+
+        d.cities = [
+            ...new Set(
+                accounts.map(a=>a.city).filter(Boolean)
+            )
+        ].map((name,i)=>({
+            id:"sql-city-"+i,
+            name
+        }));
+
+        const itemNames = [
+            ...new Set(
+                old.saleDetails.map(
+                    r=>str(r.ItemName)
+                ).filter(Boolean)
+            )
+        ];
+
+        if (itemNames.length) {
+            d.items = itemNames.map((name,i)=>({
+                id:i?"sql-item-"+i:"coal",
+                name,
+                rate:0
+            }));
+        }
+
+        const saleIds = new Set();
+
+        d.sales = old.sales.map(s=>{
+
+            const id = str(s.TransID);
+            const ton = n(s.TotalQty);
+            const gross = n(s.GrandTotal);
+
+            if (saleIds.has(id)) {
+                throw Error("Duplicate sale");
+            }
+
+            saleIds.add(id);
+
+            const rows = old.saleDetails.filter(
+                r=>str(r.TransIDM)===id
+            );
+
+            if (
+                rows.length &&
+                (
+                    sum(rows,"Amount")!==gross ||
+                    sum(rows,"Qty")!==ton
+                )
+            ) {
+                throw Error("Sale detail mismatch");
+            }
+
+            const a = {
+                ton,
+                gross,
+                royalty:n(s.HRs),
+                fbr:n(s.GovRs),
+                baloch:n(s.BRs),
+                jamadari:n(s.JamadarRs),
+                saafi:n(s.Saafi)
+            };
+
+            if (
+                round(
+                    a.royalty +
+                    a.fbr +
+                    a.baloch +
+                    a.jamadari +
+                    a.saafi
+                ) !== gross
+            ) {
+                throw Error("Sale total mismatch");
+            }
+
+            return {
+                id:"sql-sale-"+id,
+                transNo:n(id),
+                date:dt(s.TransDate),
+
+                customer:ids.get(
+                    str(s.CustomerID)
+                ),
+
+                vehicle:str(s.VehicleNo),
+                mine:str(s.MineNo),
+                remarks:str(s.Remarks),
+
+                rates:{
+                    royalty:n(s.HPer),
+                    fbr:n(s.GovPer),
+                    baloch:n(s.BPer),
+                    jamadari:n(s.JamadarPer)
+                },
+
+                items:rows.length
+                    ? rows.map(r=>({
+                        itemId:d.items.find(
+                            x=>x.name===str(r.ItemName)
+                        )?.id || "coal",
+
+                        name:str(r.ItemName),
+                        ton:n(r.Qty),
+                        rate:n(r.Rate)
+                    }))
+
+                    : [{
+                        itemId:d.items[0].id,
+                        name:d.items[0].name,
+                        ton,
+                        rate:gross/ton
+                    }],
+
+                legacyAmounts:a,
+
+                legacyPreviousBalance:
+                    n(s.PreviousBalance),
+
+                legacyDetailInferred:!rows.length
+            };
+        });
+
+        if (
+            old.saleDetails.some(
+                r=>!saleIds.has(str(r.TransIDM))
+            )
+        ) {
+            throw Error("Orphan sale detail");
+        }
+
+        const days = new Set();
+
+        d.cash = [...old.cashBooks]
+            .sort((a,b)=>
+                dt(a.CBDate).localeCompare(dt(b.CBDate))
+            )
+            .map((h,i)=>{
+
+                const date = dt(h.CBDate);
+
+                if (days.has(date)) {
+                    throw Error("Duplicate cash date");
+                }
+
+                days.add(date);
+
+                const rows = old.cashDetails
+                    .filter(r=>dt(r.CBDDate)===date)
+                    .sort((a,b)=>
+                        n(a.CBTransID)-n(b.CBTransID)
+                    );
+
+                if (
+                    sum(rows,"CBDCredit")!==n(h.CBTotalCredit) ||
+                    sum(rows,"CBDDebit")!==n(h.CBTotalDebit)
+                ) {
+                    throw Error("Cash total mismatch: "+date);
+                }
+
+                return {
+                    id:"sql-cash-"+date,
+                    transNo:i+1,
+                    date,
+                    fund:JOURNAL,
+                    legacyDirect:true,
+                    remarks:"Original daily journal",
+
+                    legacyHeader:{
+                        previous:n(h.CBPrvCash),
+                        banam:n(h.CBTotalCredit),
+                        jama:n(h.CBTotalDebit),
+                        balance:n(h.CBBalance)
+                    },
+
+                    rows:rows.map(r=>({
+                        account:ids.get(str(r.CBDAccountID)),
+                        details:str(r.CBDDetail),
+                        out:n(r.CBDCredit),
+                        in:n(r.CBDDebit)
+                    }))
+                };
+            });
+
+        if (
+            old.cashDetails.some(
+                r=>!days.has(dt(r.CBDDate))
+            )
+        ) {
+            throw Error("Orphan cash detail");
+        }
+
+        const checkpoints = d.sales.map(s=>{
+
+            const opening = d.accounts.find(
+                a=>a.id===s.customer
+            )?.opening || 0;
+
+            const sale = d.sales.filter(x=>
+                x.customer===s.customer &&
+                (
+                    x.date<s.date ||
+                    x.date===s.date &&
+                    x.transNo<s.transNo
+                )
+            ).reduce(
+                (t,x)=>t+x.legacyAmounts.gross,0
+            );
+
+            const cash = d.cash
+                .filter(b=>b.date<s.date)
+                .flatMap(b=>b.rows)
+                .filter(r=>r.account===s.customer)
+                .reduce(
+                    (t,r)=>t+r.out-r.in,0
+                );
+
+            return {
+                sale:s.transNo,
+
+                difference:round(
+                    opening +
+                    sale +
+                    cash -
+                    s.legacyPreviousBalance
+                )
+            };
+        });
+
+        if (
+            checkpoints.some(x=>x.difference!==0)
+        ) {
+            throw Error(
+                "Customer balance verification failed"
+            );
+        }
+
+        d.legacyArchive = JSON.parse(
+            JSON.stringify(old)
+        );
+
+        d.legacyMigration = {
+            format:"MKB-MIGRATION-v1",
+            checkpoints,
+
+            openingDifference:round(
+                accounts.reduce(
+                    (t,a)=>t+a.opening,0
+                )
+            ),
+
+            journalDifference:round(
+                d.cash.flatMap(
+                    b=>b.rows
+                ).reduce(
+                    (t,r)=>t+r.out-r.in,0
+                )
+            )
+        };
+
+        validateBackup(d);
+
+        return d;
+    }
+
+    function migrationPage() {
+
+        if (db.legacyMigration) {
+
+            content("HISTORICAL DATA", `
+
+                <p class="positive">
+                    Historical records active.
+                </p>
+
+                ${table(
+                    ["Records","Count"],[
+                        [
+                            "Original accounts",
+                            db.legacyArchive.accounts.length
+                        ],
+                        [
+                            "Sales",
+                            db.legacyArchive.sales.length
+                        ],
+                        [
+                            "Cash days",
+                            db.legacyArchive.cashBooks.length
+                        ],
+                        [
+                            "Cash rows",
+                            db.legacyArchive.cashDetails.length
+                        ],
+                        [
+                            "Customer balances checked",
+                            db.legacyMigration.checkpoints.length
+                        ]
+                    ]
+                )}
+
+                <p class="negative">
+                    Opening cash and historical accounting
+                    differences still need reconciliation.
+                </p>
+
+                <button data-page="legacy-cash-summary">
+                    Historical Cash Book
+                </button>
+
+                <button data-page="ledger">
+                    Account Ledger
+                </button>
+
+                <button data-page="backup">
+                    Backup
+                </button>
+
+            `);
+
+            return;
+        }
+
+        content("HISTORICAL DATA IMPORT", `
+
+            <div class="panel">
+
+                <p>
+                    Select private SQL archive JSON,
+                    or all five original CSV files.
+                </p>
+
+                <input id="migration-files"
+                    type="file"
+                    multiple
+                    accept=".json,.csv">
+
+                <button id="migration-preview">
+                    Verify Original Data
+                </button>
+
+                ${db.legacyArchive
+                    ? '<button id="migration-existing">Use Saved Original Archive</button>'
+                    : ""
+                }
+
+            </div>
+
+            <div id="migration-result"></div>
+
+            <button id="migration-save"
+                class="save" disabled>
+                Activate Historical Data
+            </button>
+
+        `);
+
+        let candidate = null;
+
+        function preview(old) {
+
+            candidate = null;
+
+            $("migration-save").disabled = true;
+
+            try {
+
+                candidate = convert(old);
+
+                $("migration-result").innerHTML =
+                    table(
+                        ["Record","Count"],[
+                            ["Original accounts",old.accounts.length],
+                            ["Sales",old.sales.length],
+                            ["Cash days",old.cashBooks.length],
+                            ["Cash entries",old.cashDetails.length],
+
+                            [
+                                "Customer balances verified",
+                                candidate.legacyMigration.checkpoints.length
+                            ],
+
+                            [
+                                "Reconstructed item details",
+                                candidate.sales.filter(
+                                    s=>s.legacyDetailInferred
+                                ).length
+                            ],
+
+                            [
+                                "Opening difference",
+                                balance(
+                                    candidate.legacyMigration.openingDifference
+                                )
+                            ],
+
+                            [
+                                "Journal difference",
+                                balance(
+                                    candidate.legacyMigration.journalDifference
+                                )
+                            ]
+                        ]
+                    ) +
+                    "<p>Original journal rows preserved. Opening cash is unverified.</p>";
+
+                $("migration-save").disabled = false;
+
+            } catch(e) {
+
+                $("migration-result").textContent =
+                    e.message;
+            }
+        }
+
+        function csv(text) {
+
+            const rows = [];
+
+            let row = [];
+            let v = "";
+            let q = false;
+
+            for (let i=0; i<text.length; i++) {
+
+                const c = text[i];
+
+                if (c === '"') {
+
+                    if (q && text[i+1] === '"') {
+                        v += '"';
+                        i++;
+                    } else {
+                        q = !q;
+                    }
+
+                } else if (!q && c === ",") {
+
+                    row.push(v);
+                    v = "";
+
+                } else if (
+                    !q &&
+                    (c === "\n" || c === "\r")
+                ) {
+
+                    if (
+                        c === "\r" &&
+                        text[i+1] === "\n"
+                    ) {
+                        i++;
+                    }
+
+                    row.push(v);
+
+                    if (row.some(Boolean)) {
+                        rows.push(row);
+                    }
+
+                    row = [];
+                    v = "";
+
+                } else {
+
+                    v += c;
+                }
+            }
+
+            if (q) {
+                throw Error("Unclosed CSV quote");
+            }
+
+            row.push(v);
+
+            if (row.some(Boolean)) {
+                rows.push(row);
+            }
+
+            if (!rows.length) {
+                throw Error("Empty CSV file");
+            }
+
+            const headers = rows.shift().map(
+                x=>x.replace(/^\uFEFF/,"").trim()
+            );
+
+            return rows.map(r=>{
+
+                if (r.length !== headers.length) {
+                    throw Error("CSV columns do not match");
+                }
+
+                return Object.fromEntries(
+                    headers.map((h,i)=>[h,r[i]])
+                );
+            });
+        }
+
+        $("migration-preview").onclick = async()=>{
+
+            try {
+
+                candidate = null;
+
+                $("migration-save").disabled = true;
+
+                const files = [
+                    ...$("migration-files").files
+                ];
+
+                if (
+                    files.length === 1 &&
+                    files[0].name.toLowerCase().endsWith(".json")
+                ) {
+
+                    const parsed = JSON.parse(
+                        await files[0].text()
+                    );
+
+                    preview(parsed.legacyArchive);
+
+                    return;
+                }
+
+                if (files.length !== 5) {
+                    throw Error(
+                        "Select all five original CSV files"
+                    );
+                }
+
+                const old = {};
+
+                for (const f of files) {
+
+                    const rows = csv(await f.text());
+                    const h = rows[0] || {};
+
+                    const key =
+                        "ACID" in h ? "accounts" :
+                        "TransIDM" in h ? "saleDetails" :
+                        "TransID" in h ? "sales" :
+                        "CBDAccountID" in h ? "cashDetails" :
+                        "CBDate" in h ? "cashBooks" : "";
+
+                    if (!key || old[key]) {
+                        throw Error(
+                            "Invalid or duplicate CSV: "+f.name
+                        );
+                    }
+
+                    old[key] = rows;
+                }
+
+                preview(old);
+
+            } catch(e) {
+
+                $("migration-result").textContent =
+                    e.message;
+            }
+        };
+
+        if ($("migration-existing")) {
+
+            $("migration-existing").onclick =
+                ()=>preview(db.legacyArchive);
+        }
+
+        $("migration-save").onclick = ()=>{
+
+            if (!candidate) return;
+
+            const original = initialData();
+
+            if (
+                db.sales.length ||
+                db.cash.length ||
+                db.accounts.length !== original.accounts.length ||
+
+                original.accounts.some(a=>
+                    !db.accounts.some(x=>
+                        x.id===a.id &&
+                        x.name===a.name &&
+                        x.type===a.type &&
+                        x.opening===0 &&
+                        !x.city &&
+                        !x.phone &&
+                        !x.remarks
+                    )
+                )
+            ) {
+                alert(
+                    "Existing data detected. Import blocked for safety."
+                );
+
+                return;
+            }
+
+            if (!confirm(
+                "Activate verified original accounting records?"
+            )) return;
+
+            downloadBackup(
+                db,
+                "MKB-Before-Migration"
+            );
+
+            if (!confirm(
+                "Confirm safety backup downloaded. Continue?"
+            )) return;
+
+            candidate.rates = {...db.rates};
+
+            if (db.partners) {
+                candidate.partners = db.partners;
+            }
+
+            candidate.history = [...db.history];
+
+            if (
+                changeData(
+                    "Historical Data Activated",
+                    ()=>{
+                        db = candidate;
+                    }
+                )
+            ) {
+                migrationPage();
+            }
+        };
+    }
+
+    saleForm = function(id="") {
+
+        const s = db.sales.find(x=>x.id===id);
+
+        if (!s?.legacyAmounts) {
+            return previousSaleForm(id);
+        }
+
+        const c = saleCalc(s);
+
+        content(
+            "HISTORICAL SALE",
+
+            table(
+                ["Details","Original value"],[
+                    ["Date",esc(reportDate(s.date))],
+                    ["Customer",esc(accountName(s.customer))],
+                    ["Ton",c.ton],
+                    ["Sale",money(c.gross)],
+
+                    ...Object.keys(taxNames).map(k=>[
+                        esc(taxNames[k]),
+                        money(c.taxes[k])
+                    ]),
+
+                    ["Saafi",balance(c.saafi)],
+
+                    [
+                        "Previous balance",
+                        balance(s.legacyPreviousBalance)
+                    ]
+                ]
+            ) +
+
+            "<p>Original sale is read-only. New entries remain editable.</p>" +
+
+            "<button data-page='sale-records'>Back</button>"
+        );
+    };
+
+    function cashView(b) {
+
+        const h = b.legacyHeader;
+
+        content("HISTORICAL DAILY CASH BOOK", `
+
+            <div class="actions">
+
+                <button id="old-print">
+                    PDF / Print
+                </button>
+
+                <button data-page="legacy-cash-summary">
+                    Back
+                </button>
+
+            </div>
+
+            <div id="report-result"></div>
+
+        `);
+
+        showReport(
+
+            reportHeader(
+                "HISTORICAL DAILY CASH BOOK",
+                reportDate(b.date)
+            ) +
+
+            table(
+                ["Account","Details","Banam","Jama"],
+
+                b.rows.map(r=>[
+                    esc(accountName(r.account)),
+                    esc(r.details),
+                    r.out?money(r.out):"",
+                    r.in?money(r.in):""
+                ])
+            ) +
+
+            table(
+                ["Original day summary","Amount"],[
+                    ["Previous",balance(h.previous)],
+                    ["Banam",money(h.banam)],
+                    ["Jama",money(h.jama)],
+                    ["Day balance",balance(h.balance)]
+                ]
+            ) +
+
+            "<p>Original record, not a verified cash-in-hand balance.</p>"
+        );
+
+        $("old-print").onclick =
+            ()=>printCurrentReport();
+    }
+
+    cashForm = function(id="") {
+
+        const b = db.cash.find(x=>x.id===id);
+
+        return b?.legacyDirect
+            ? cashView(b)
+            : previousCashForm(id);
+    };
+
+    pages["legacy-cash-summary"] = ()=>{
+
+        const books = db.cash.filter(
+            b=>b.legacyDirect
+        );
+
+        content(
+            "HISTORICAL CASH BOOK",
+
+            table(
+                [
+                    "Date",
+                    "Banam",
+                    "Jama",
+                    "Day Balance",
+                    "View"
+                ],
+
+                books.map(b=>[
+                    esc(reportDate(b.date)),
+                    money(b.legacyHeader.banam),
+                    money(b.legacyHeader.jama),
+                    balance(b.legacyHeader.balance),
+
+                    `<button data-edit-cash="${esc(b.id)}">
+                        Open
+                    </button>`
+                ])
+            ) +
+
+            "<p>Original daily balances are not continuous cash-in-hand balances.</p>"
+        );
+    };
+
+    pages["legacy-accounts-import"] = migrationPage;
+
+    pages["historical-migration"] = migrationPage;
+
+    pages.utilities = function() {
+
+        previousUtilities();
+
+        $("page-content").insertAdjacentHTML(
+            "afterbegin",
+
+            `<div class="actions">
+
+                <button class="save"
+                    data-page="historical-migration">
+
+                    Historical Data Migration
+
+                </button>
+
+            </div>`
+        );
+    };
+
+    pages["cash-records"] = function() {
+
+        previousCashRecords();
+
+        if (db.legacyMigration) {
+
+            $("page-content").insertAdjacentHTML(
+                "afterbegin",
+
+                `<button data-page="legacy-cash-summary">
+                    Historical Daily Cash Book
+                </button>`
+            );
+        }
+    };
+
+    homePage();
+
+})();
