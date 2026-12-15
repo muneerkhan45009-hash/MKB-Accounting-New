@@ -7286,3 +7286,239 @@ pages.utilities = function() {
         `
     );
 };
+
+/* =====================================
+   MKB ACCOUNTING
+   HISTORICAL ACCOUNT IMPORT
+===================================== */
+
+function legacyAccountsImportPage() {
+
+    const old = db.legacyArchive;
+
+    if (!old) {
+
+        content("IMPORT ACCOUNTS", `
+
+            <p>Import SQL archive first.</p>
+
+            <button data-page="old-data-import">
+                Import Old Data
+            </button>
+        `);
+
+        return;
+    }
+
+    const accounts = old.accounts.map(a => ({
+
+        id: "sql-account-" + String(a.ACID),
+
+        name: String(a.ACName || "").trim(),
+
+        type: String(a.ACType || "").trim(),
+
+        city: String(a.ACCityName || "").trim(),
+
+        phone: String(a.ACPhone || "").trim(),
+
+        opening: round(
+            num(a.ACDebit) - num(a.ACCredit)
+        ),
+
+        remarks: "Imported from old SQL software",
+
+        legacyId: String(a.ACID)
+    }));
+
+    const issues = [];
+    const names = new Set();
+    const ids = new Set();
+
+    for (const a of accounts) {
+
+        if (!a.name) {
+            issues.push("Missing account name");
+        }
+
+        if (!accountTypes.includes(a.type)) {
+
+            issues.push(
+                "Unknown account type: " + a.type
+            );
+        }
+
+        const name = a.name.toLowerCase();
+
+        if (names.has(name)) {
+
+            issues.push(
+                "Duplicate name: " + a.name
+            );
+        }
+
+        if (ids.has(a.id)) {
+
+            issues.push(
+                "Duplicate ID: " + a.id
+            );
+        }
+
+        names.add(name);
+        ids.add(a.id);
+    }
+
+    const existingNames = new Set(
+
+        db.accounts.map(a =>
+            a.name.trim().toLowerCase()
+        )
+    );
+
+    const conflicts = accounts.filter(a =>
+
+        existingNames.has(a.name.toLowerCase())
+    );
+
+    content("HISTORICAL ACCOUNTS IMPORT", `
+
+        <div class="panel">
+
+            <h3>Account Import Preview</h3>
+
+            <p>Total Accounts: ${accounts.length}</p>
+
+            <p>
+
+                Dasti Accounts:
+
+                ${accounts.filter(a =>
+                    a.type === "Dasti"
+                ).length}
+
+            </p>
+
+            <p>
+                Existing Name Conflicts:
+                ${conflicts.length}
+            </p>
+
+        </div>
+
+        ${table(
+
+            [
+                "Sr.",
+                "Account Name",
+                "Type",
+                "Opening Balance"
+            ],
+
+            accounts.map((a,i) => [
+
+                i + 1,
+
+                esc(a.name),
+
+                esc(a.type),
+
+                balance(a.opening)
+            ])
+        )}
+
+        ${issues.map(issue => `
+
+            <p class="negative">
+                ${esc(issue)}
+            </p>
+
+        `).join("")}
+
+        ${conflicts.map(a => `
+
+            <p class="negative">
+
+                Existing account:
+                ${esc(a.name)}
+
+            </p>
+
+        `).join("")}
+
+        <div class="actions">
+
+            <button class="save"
+                id="legacy-account-export"
+                ${issues.length ? "disabled" : ""}>
+
+                Export Account Preview
+
+            </button>
+
+            <button data-page="utilities">
+                Back
+            </button>
+
+        </div>
+
+        <p>
+            Preview only. Existing accounts and
+            ledger balances have not been changed.
+        </p>
+    `);
+
+    $("legacy-account-export").onclick = () => {
+
+        downloadCSV(
+
+            "Historical-Accounts-Preview.csv",
+
+            [
+                "Original ID",
+                "Account Name",
+                "Account Type",
+                "City",
+                "Phone",
+                "Opening Balance"
+            ],
+
+            accounts.map(a => [
+
+                a.legacyId,
+                a.name,
+                a.type,
+                a.city,
+                a.phone,
+                a.opening
+            ])
+        );
+    };
+}
+
+pages["legacy-accounts-import"] =
+    legacyAccountsImportPage;
+
+const mkbUtilitiesBeforeAccounts =
+    pages.utilities;
+
+pages.utilities = function() {
+
+    mkbUtilitiesBeforeAccounts();
+
+    $("page-content").insertAdjacentHTML(
+
+        "beforeend", `
+
+            <div class="actions">
+
+                <button class="btn"
+                    data-page="legacy-accounts-import">
+
+                    Historical Accounts Preview
+
+                </button>
+
+            </div>
+        `
+    );
+};
