@@ -3097,3 +3097,670 @@ pages["customer-balance"] =
     customerBalancePage;
 
 pages.reports = reportsPage;
+
+/* =====================================
+   MKB ACCOUNTING
+   SALE & TAX REPORTS
+===================================== */
+
+function saleReportPage(kind = "sale-report") {
+
+    const titles = {
+        "sale-report": "SALE REPORT",
+        royalty: "ROYALTY REPORT",
+        fbr: "FBR TAX REPORT",
+        baloch: "BALOUCH TAX REPORT",
+        jamadari: "JAMADARI REPORT",
+        saafi: "SAAFI SALE REPORT"
+    };
+
+    const title = titles[kind];
+    const fullSale = kind === "sale-report";
+
+    content(title, `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="sr-from" type="date">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="sr-to" type="date"
+                    value="${today()}">
+            </div>
+
+            <div>
+                <label>Customer Name</label>
+
+                <select id="sr-customer">
+
+                    <option value="">
+                        All Customers
+                    </option>
+
+                    ${db.accounts
+                        .filter(a => a.type === "Customer")
+                        .sort((a,b) =>
+                            a.name.localeCompare(b.name))
+                        .map(a => `
+
+                            <option value="${esc(a.id)}">
+                                ${esc(a.name)}
+                            </option>
+
+                        `).join("")}
+
+                </select>
+            </div>
+
+            ${fullSale ? `
+
+                <div>
+                    <label>Mine Number</label>
+
+                    <select id="sr-mine">
+
+                        <option value="">
+                            All Mines
+                        </option>
+
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                        <option value="1+2">1+2</option>
+
+                    </select>
+                </div>
+
+            ` : ""}
+
+            <div>
+                <label>Find Vehicle / Customer</label>
+
+                <input id="sr-search"
+                    placeholder="Search">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="generate-sale-report">
+                Generate Report
+            </button>
+
+            <button id="print-sale-report">
+                PDF / Print
+            </button>
+
+            <button id="export-sale-report">
+                Excel Export
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    let exportHeaders = [];
+    let exportRows = [];
+
+    function generate() {
+
+        const from = $("sr-from").value;
+        const to = $("sr-to").value;
+
+        const customer = $("sr-customer").value;
+
+        const mine = fullSale
+            ? $("sr-mine").value : "";
+
+        const q = $("sr-search")
+            .value.trim().toLowerCase();
+
+        if (from && to && from > to) {
+
+            alert("Check date range");
+            return false;
+        }
+
+        const list = db.sales.filter(s => {
+
+            if (from && s.date < from) return false;
+            if (to && s.date > to) return false;
+
+            if (customer &&
+                s.customer !== customer) return false;
+
+            if (mine &&
+                String(s.mine) !== mine) return false;
+
+            const text = [
+
+                accountName(s.customer),
+                s.vehicle,
+                s.transNo
+
+            ].join(" ").toLowerCase();
+
+            return text.includes(q);
+
+        }).sort((a,b) =>
+
+            String(a.date).localeCompare(
+                String(b.date)
+            ) ||
+
+            num(a.transNo) - num(b.transNo)
+        );
+
+        const totals = {
+
+            ton: 0,
+            gross: 0,
+            royalty: 0,
+            fbr: 0,
+            baloch: 0,
+            jamadari: 0,
+            totalTax: 0,
+            saafi: 0
+        };
+
+        const rows = [];
+        const rawRows = [];
+
+        let headers = [];
+
+        /* FULL SALE REPORT */
+
+        if (fullSale) {
+
+            headers = [
+
+                "Date",
+                "Customer",
+                "V.No",
+                "Mine",
+                "Ton",
+                "Rate",
+                "Grand Total",
+                "Royalty",
+                "FBR",
+                "Balouch",
+                "Jamadari",
+                "Saafi"
+            ];
+
+        } else if (kind === "saafi") {
+
+            headers = [
+
+                "Date",
+                "Customer",
+                "V.No",
+                "Ton",
+                "Grand Total",
+                "Total Tax",
+                "Saafi"
+            ];
+
+        } else {
+
+            headers = [
+
+                "Date",
+                "Customer",
+                "V.No",
+                "Ton",
+                "Tax Rate",
+                "Tax Amount"
+            ];
+        }
+
+        for (const s of list) {
+
+            const c = saleCalc(s);
+
+            const rate = c.ton
+                ? round(c.gross / c.ton)
+                : 0;
+
+            totals.ton += c.ton;
+            totals.gross += c.gross;
+            totals.saafi += c.saafi;
+            totals.totalTax += c.totalTax;
+
+            for (const key of Object.keys(taxNames)) {
+
+                totals[key] += c.taxes[key];
+            }
+
+            const ton = Number(c.ton.toFixed(3));
+
+            if (fullSale) {
+
+                rows.push([
+
+                    esc(reportDate(s.date)),
+
+                    esc(accountName(s.customer)),
+
+                    esc(s.vehicle),
+
+                    esc(s.mine),
+
+                    ton,
+
+                    money(rate),
+
+                    money(c.gross),
+
+                    money(c.taxes.royalty),
+
+                    money(c.taxes.fbr),
+
+                    money(c.taxes.baloch),
+
+                    money(c.taxes.jamadari),
+
+                    balance(c.saafi)
+                ]);
+
+                rawRows.push([
+
+                    reportDate(s.date),
+                    accountName(s.customer),
+                    s.vehicle,
+                    s.mine,
+                    ton,
+                    rate,
+                    c.gross,
+                    c.taxes.royalty,
+                    c.taxes.fbr,
+                    c.taxes.baloch,
+                    c.taxes.jamadari,
+                    c.saafi
+                ]);
+
+            } else if (kind === "saafi") {
+
+                rows.push([
+
+                    esc(reportDate(s.date)),
+
+                    esc(accountName(s.customer)),
+
+                    esc(s.vehicle),
+
+                    ton,
+
+                    money(c.gross),
+
+                    money(c.totalTax),
+
+                    balance(c.saafi)
+                ]);
+
+                rawRows.push([
+
+                    reportDate(s.date),
+                    accountName(s.customer),
+                    s.vehicle,
+                    ton,
+                    c.gross,
+                    c.totalTax,
+                    c.saafi
+                ]);
+
+            } else {
+
+                const taxRate = num(
+                    s.rates?.[kind]
+                );
+
+                rows.push([
+
+                    esc(reportDate(s.date)),
+
+                    esc(accountName(s.customer)),
+
+                    esc(s.vehicle),
+
+                    ton,
+
+                    taxRate.toLocaleString("en-PK", {
+                        maximumFractionDigits: 2
+                    }),
+
+                    money(c.taxes[kind])
+                ]);
+
+                rawRows.push([
+
+                    reportDate(s.date),
+                    accountName(s.customer),
+                    s.vehicle,
+                    ton,
+                    taxRate,
+                    c.taxes[kind]
+                ]);
+            }
+        }
+
+        for (const key of Object.keys(totals)) {
+
+            totals[key] = round(totals[key]);
+        }
+
+        let footer = "";
+        let rawTotal = [];
+
+        if (fullSale) {
+
+            footer = `
+
+                <tr>
+
+                    <td colspan="4">
+                        TOTAL
+                    </td>
+
+                    <td>
+                        ${totals.ton}
+                    </td>
+
+                    <td></td>
+
+                    <td>
+                        ${money(totals.gross)}
+                    </td>
+
+                    <td>
+                        ${money(totals.royalty)}
+                    </td>
+
+                    <td>
+                        ${money(totals.fbr)}
+                    </td>
+
+                    <td>
+                        ${money(totals.baloch)}
+                    </td>
+
+                    <td>
+                        ${money(totals.jamadari)}
+                    </td>
+
+                    <td>
+                        ${balance(totals.saafi)}
+                    </td>
+
+                </tr>
+            `;
+
+            rawTotal = [
+
+                "TOTAL", "", "", "",
+                totals.ton, "",
+                totals.gross,
+                totals.royalty,
+                totals.fbr,
+                totals.baloch,
+                totals.jamadari,
+                totals.saafi
+            ];
+
+        } else if (kind === "saafi") {
+
+            footer = `
+
+                <tr>
+
+                    <td colspan="3">
+                        TOTAL
+                    </td>
+
+                    <td>
+                        ${totals.ton}
+                    </td>
+
+                    <td>
+                        ${money(totals.gross)}
+                    </td>
+
+                    <td>
+                        ${money(totals.totalTax)}
+                    </td>
+
+                    <td>
+                        ${balance(totals.saafi)}
+                    </td>
+
+                </tr>
+            `;
+
+            rawTotal = [
+
+                "TOTAL", "", "",
+                totals.ton,
+                totals.gross,
+                totals.totalTax,
+                totals.saafi
+            ];
+
+        } else {
+
+            footer = `
+
+                <tr>
+
+                    <td colspan="3">
+                        TOTAL
+                    </td>
+
+                    <td>
+                        ${totals.ton}
+                    </td>
+
+                    <td></td>
+
+                    <td>
+                        ${money(totals[kind])}
+                    </td>
+
+                </tr>
+            `;
+
+            rawTotal = [
+
+                "TOTAL", "", "",
+                totals.ton, "",
+                totals[kind]
+            ];
+        }
+
+        const period =
+
+            (from ? reportDate(from) : "Beginning") +
+
+            " TO " +
+
+            (to ? reportDate(to) : "All Dates");
+
+        const html = `
+
+            ${reportHeader(title, period)}
+
+            ${customer ? `
+
+                <p>
+                    <strong>Customer:</strong>
+                    ${esc(accountName(customer))}
+                </p>
+
+            ` : ""}
+
+            ${fullSale && mine ? `
+
+                <p>
+                    <strong>Mine:</strong>
+                    ${esc(mine)}
+                </p>
+
+            ` : ""}
+
+            ${table(headers, rows, footer)}
+
+            <div style="margin-top:15px">
+
+                <strong>Total Entries:</strong>
+                ${list.length}
+
+                &nbsp;&nbsp;
+
+                <strong>Total Ton:</strong>
+                ${totals.ton}
+
+            </div>
+
+            ${!list.length ? `
+
+                <p style="text-align:center">
+                    No records found
+                </p>
+
+            ` : ""}
+        `;
+
+        exportHeaders = headers;
+        exportRows = [...rawRows, rawTotal];
+
+        showReport(html);
+
+        return true;
+    }
+
+    $("generate-sale-report").onclick = generate;
+
+    $("print-sale-report").onclick = () => {
+
+        if (generate()) {
+
+            printCurrentReport(fullSale);
+        }
+    };
+
+    $("export-sale-report").onclick = () => {
+
+        if (!generate()) return;
+
+        downloadCSV(
+
+            kind + "-" + today() + ".csv",
+
+            exportHeaders,
+
+            exportRows
+        );
+    };
+
+    $("sr-from").onchange = generate;
+    $("sr-to").onchange = generate;
+    $("sr-customer").onchange = generate;
+    $("sr-search").oninput = generate;
+
+    if (fullSale) {
+
+        $("sr-mine").onchange = generate;
+    }
+
+    generate();
+}
+
+/* =====================================
+   EXCEL COMPATIBLE CSV EXPORT
+===================================== */
+
+function downloadCSV(filename, headers, rows) {
+
+    function csvCell(value) {
+
+        let text = String(value ?? "");
+
+        /* Protect spreadsheet text fields */
+
+        if (
+            typeof value !== "number" &&
+            /^[\s]*[=+\-@\t\r]/.test(text)
+        ) {
+
+            text = "'" + text;
+        }
+
+        return '"' +
+            text.replace(/"/g, '""') +
+            '"';
+    }
+
+    const csv = [
+
+        headers,
+
+        ...rows
+
+    ].map(row =>
+
+        row.map(csvCell).join(",")
+
+    ).join("\r\n");
+
+    const blob = new Blob(
+
+        ["\uFEFF", csv],
+
+        {type: "text/csv;charset=utf-8;"}
+    );
+
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = filename;
+
+    document.body.appendChild(link);
+
+    link.click();
+    link.remove();
+
+    setTimeout(() => {
+
+        URL.revokeObjectURL(url);
+
+    }, 1000);
+}
+
+/* =====================================
+   REGISTER SALE & TAX REPORTS
+===================================== */
+
+pages["sale-report"] =
+    () => saleReportPage("sale-report");
+
+pages.royalty =
+    () => saleReportPage("royalty");
+
+pages.fbr =
+    () => saleReportPage("fbr");
+
+pages.baloch =
+    () => saleReportPage("baloch");
+
+pages.jamadari =
+    () => saleReportPage("jamadari");
+
+pages.saafi =
+    () => saleReportPage("saafi");
