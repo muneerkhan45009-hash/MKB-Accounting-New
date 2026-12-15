@@ -3764,3 +3764,1049 @@ pages.jamadari =
 
 pages.saafi =
     () => saleReportPage("saafi");
+
+/* =====================================
+   MKB ACCOUNTING
+   CASH BOOK & FINANCIAL REPORTS
+===================================== */
+
+/* CASH BOOK REPORT */
+
+function cashReportPage() {
+
+    content("CASH BOOK REPORT", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="cr-from" type="date"
+                    value="${today()}">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="cr-to" type="date"
+                    value="${today()}">
+            </div>
+
+            <div>
+                <label>Cash / Bank Account</label>
+
+                <select id="cr-fund">
+
+                    ${db.accounts.filter(a =>
+                        ["Cash","Bank"].includes(a.type)
+                    ).map(a => `
+                        <option value="${esc(a.id)}">
+                            ${esc(a.name)}
+                        </option>
+                    `).join("")}
+
+                </select>
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save" id="cr-generate">
+                Generate Report
+            </button>
+
+            <button id="cr-print">
+                PDF / Print
+            </button>
+
+            <button id="cr-export">
+                Excel Export
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    let exportRows = [];
+
+    const headers = [
+        "Date",
+        "Account Name",
+        "Details",
+        "Banam",
+        "Jama",
+        "Balance"
+    ];
+
+    function generate() {
+
+        const from = $("cr-from").value;
+        const to = $("cr-to").value;
+        const fund = $("cr-fund").value;
+
+        if (!getAccount(fund)) {
+            alert("Select cash or bank account");
+            return false;
+        }
+
+        if (from && to && from > to) {
+            alert("Check date range");
+            return false;
+        }
+
+        const entries = [];
+
+        for (const b of db.cash) {
+
+            for (const r of b.rows) {
+
+                if (b.fund === fund) {
+
+                    entries.push({
+                        date: b.date,
+                        account: r.account,
+                        details: r.details,
+                        out: num(r.out),
+                        in: num(r.in),
+                        transNo: b.transNo
+                    });
+
+                } else if (r.account === fund) {
+
+                    entries.push({
+                        date: b.date,
+                        account: b.fund,
+                        details: r.details,
+                        out: num(r.in),
+                        in: num(r.out),
+                        transNo: b.transNo
+                    });
+                }
+            }
+        }
+
+        entries.sort((a,b) =>
+
+            a.date.localeCompare(b.date) ||
+            num(a.transNo) - num(b.transNo)
+        );
+
+        let opening = num(
+            getAccount(fund).opening
+        );
+
+        for (const e of entries) {
+
+            if (from && e.date < from) {
+
+                opening += e.in - e.out;
+            }
+        }
+
+        opening = round(opening);
+
+        let running = opening;
+        let totalOut = 0;
+        let totalIn = 0;
+
+        const rows = [[
+
+            "",
+            "Previous Balance",
+            "",
+            "",
+            "",
+            balance(opening)
+        ]];
+
+        exportRows = [[
+
+            "",
+            "Previous Balance",
+            "",
+            "",
+            "",
+            opening
+        ]];
+
+        for (const e of entries) {
+
+            if (from && e.date < from) continue;
+            if (to && e.date > to) continue;
+
+            totalOut += e.out;
+            totalIn += e.in;
+
+            running = round(
+                running + e.in - e.out
+            );
+
+            rows.push([
+
+                esc(reportDate(e.date)),
+
+                esc(accountName(e.account)),
+
+                esc(e.details),
+
+                `<div class="amount negative">
+                    ${e.out ? money(e.out) : ""}
+                </div>`,
+
+                `<div class="amount positive">
+                    ${e.in ? money(e.in) : ""}
+                </div>`,
+
+                `<div class="amount">
+                    ${balance(running)}
+                </div>`
+            ]);
+
+            exportRows.push([
+
+                reportDate(e.date),
+                accountName(e.account),
+                e.details,
+                e.out,
+                e.in,
+                running
+            ]);
+        }
+
+        exportRows.push([
+
+            "TOTAL", "", "",
+            round(totalOut),
+            round(totalIn),
+            running
+        ]);
+
+        showReport(`
+
+            ${reportHeader(
+                "CASH BOOK REPORT",
+                (from ? reportDate(from) : "Beginning") +
+                " TO " +
+                (to ? reportDate(to) : "All Dates")
+            )}
+
+            <p>
+                <strong>Account:</strong>
+                ${esc(accountName(fund))}
+            </p>
+
+            ${table(
+
+                headers,
+
+                rows,
+
+                `<tr>
+
+                    <td colspan="3">TOTAL</td>
+
+                    <td class="negative amount">
+                        ${money(totalOut)}
+                    </td>
+
+                    <td class="positive amount">
+                        ${money(totalIn)}
+                    </td>
+
+                    <td class="amount">
+                        ${balance(running)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div class="form-grid">
+
+                <div class="panel">
+                    <label>Previous Balance</label>
+                    <h3>${balance(opening)}</h3>
+                </div>
+
+                <div class="panel">
+                    <label>Total Banam</label>
+                    <h3 class="negative">
+                        ${money(totalOut)}
+                    </h3>
+                </div>
+
+                <div class="panel">
+                    <label>Total Jama</label>
+                    <h3 class="positive">
+                        ${money(totalIn)}
+                    </h3>
+                </div>
+
+                <div class="panel">
+                    <label>Closing Balance</label>
+                    <h3>${balance(running)}</h3>
+                </div>
+
+            </div>
+        `);
+
+        return true;
+    }
+
+    $("cr-generate").onclick = generate;
+
+    $("cr-print").onclick = () => {
+
+        if (generate()) {
+            printCurrentReport(false);
+        }
+    };
+
+    $("cr-export").onclick = () => {
+
+        if (generate()) {
+
+            downloadCSV(
+                "Cash-Book-" + today() + ".csv",
+                headers,
+                exportRows
+            );
+        }
+    };
+
+    $("cr-from").onchange = generate;
+    $("cr-to").onchange = generate;
+    $("cr-fund").onchange = generate;
+
+    generate();
+}
+
+/* =====================================
+   PROFIT & LOSS CALCULATIONS
+===================================== */
+
+function profitCalculation(from = "", to = "") {
+
+    const entries = postings().filter(p =>
+
+        (!from || p.date >= from) &&
+        (!to || p.date <= to)
+    );
+
+    const income = [];
+    const expenses = [];
+
+    for (const a of db.accounts) {
+
+        if (!["Income","Expense"].includes(a.type)) {
+            continue;
+        }
+
+        const movement = round(
+
+            entries.filter(p => p.account === a.id)
+
+                .reduce((sum,p) =>
+
+                    sum + p.debit - p.credit,
+
+                0)
+        );
+
+        if (a.type === "Income") {
+
+            income.push({
+                name: a.name,
+                amount: -movement
+            });
+
+        } else {
+
+            expenses.push({
+                name: a.name,
+                amount: movement
+            });
+        }
+    }
+
+    const totalIncome = round(
+
+        income.reduce(
+            (sum,a) => sum + a.amount, 0
+        )
+    );
+
+    const totalExpense = round(
+
+        expenses.reduce(
+            (sum,a) => sum + a.amount, 0
+        )
+    );
+
+    return {
+
+        income,
+        expenses,
+        totalIncome,
+        totalExpense,
+
+        netProfit: round(
+            totalIncome - totalExpense
+        )
+    };
+}
+
+/* =====================================
+   PROFIT & LOSS REPORT
+===================================== */
+
+function profitLossPage() {
+
+    content("PROFIT & LOSS", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>From Date</label>
+                <input id="pl-from" type="date"
+                    value="${today().slice(0,7)}-01">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="pl-to" type="date"
+                    value="${today()}">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save" id="pl-generate">
+                Generate Report
+            </button>
+
+            <button id="pl-print">
+                PDF / Print
+            </button>
+
+            <button id="pl-export">
+                Excel Export
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    let exportRows = [];
+
+    function generate() {
+
+        const from = $("pl-from").value;
+        const to = $("pl-to").value;
+
+        if (from && to && from > to) {
+
+            alert("Check date range");
+            return false;
+        }
+
+        const p = profitCalculation(from,to);
+
+        const sales = db.sales.filter(s =>
+
+            (!from || s.date >= from) &&
+            (!to || s.date <= to)
+        );
+
+        let gross = 0;
+        let totalTon = 0;
+
+        const taxes = {
+            royalty: 0,
+            fbr: 0,
+            baloch: 0,
+            jamadari: 0
+        };
+
+        for (const s of sales) {
+
+            const c = saleCalc(s);
+
+            gross += c.gross;
+            totalTon += c.ton;
+
+            for (const key of Object.keys(taxes)) {
+
+                taxes[key] += c.taxes[key];
+            }
+        }
+
+        const totalTax = round(
+
+            Object.values(taxes)
+                .reduce((sum,v) => sum + v,0)
+        );
+
+        const rows = [
+
+            [
+                "<strong>COAL SALE SUMMARY</strong>",
+                ""
+            ],
+
+            ["Total Ton",
+                Number(totalTon.toFixed(3))],
+
+            ["Gross Coal Sale", money(gross)],
+
+            ...Object.keys(taxes).map(key => [
+
+                esc(taxNames[key]),
+
+                `<span class="negative">
+                    ${money(taxes[key])}
+                </span>`
+            ]),
+
+            ["Total Tax Deductions",
+                money(totalTax)],
+
+            ["<strong>Net Coal Sale / Saafi</strong>",
+                balance(gross - totalTax)],
+
+            ["<strong>INCOME</strong>", ""],
+
+            ...p.income.map(a => [
+
+                esc(a.name),
+                balance(a.amount)
+            ]),
+
+            ["<strong>TOTAL INCOME</strong>",
+                balance(p.totalIncome)],
+
+            ["<strong>EXPENSES</strong>", ""],
+
+            ...p.expenses.map(a => [
+
+                esc(a.name),
+
+                `<span class="negative">
+                    ${money(a.amount)}
+                </span>`
+            ]),
+
+            ["<strong>TOTAL EXPENSES</strong>",
+                money(p.totalExpense)]
+        ];
+
+        exportRows = [
+
+            ["Total Ton", totalTon],
+            ["Gross Coal Sale", gross],
+
+            ...Object.keys(taxes).map(key => [
+                taxNames[key], taxes[key]
+            ]),
+
+            ["Total Tax Deductions", totalTax],
+
+            ["Net Coal Sale", gross - totalTax],
+
+            ["INCOME", ""],
+
+            ...p.income.map(a => [
+                a.name,a.amount
+            ]),
+
+            ["TOTAL INCOME",p.totalIncome],
+
+            ["EXPENSES",""],
+
+            ...p.expenses.map(a => [
+                a.name,a.amount
+            ]),
+
+            ["TOTAL EXPENSES",p.totalExpense],
+
+            ["NET PROFIT / LOSS",p.netProfit]
+        ];
+
+        showReport(`
+
+            ${reportHeader(
+
+                "PROFIT & LOSS STATEMENT",
+
+                (from ? reportDate(from) : "Beginning") +
+                " TO " +
+                (to ? reportDate(to) : "All Dates")
+            )}
+
+            ${table(
+
+                ["Particulars","Amount (Rs.)"],
+
+                rows,
+
+                `<tr>
+
+                    <td>NET PROFIT / LOSS</td>
+
+                    <td class="amount">
+                        ${balance(p.netProfit)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div style="text-align:center;
+                margin:20px 0;
+                padding:15px;
+                background:#eef2f6">
+
+                <strong>
+                    ${p.netProfit >= 0 ?
+                        "NET PROFIT" : "NET LOSS"}
+                </strong>
+
+                <h2>${balance(p.netProfit)}</h2>
+
+            </div>
+
+            <p style="font-size:12px">
+                Coal sale summary is informational.
+                Net profit is calculated from income
+                and expense account movements.
+            </p>
+        `);
+
+        return true;
+    }
+
+    $("pl-generate").onclick = generate;
+
+    $("pl-print").onclick = () => {
+
+        if (generate()) {
+            printCurrentReport(false);
+        }
+    };
+
+    $("pl-export").onclick = () => {
+
+        if (generate()) {
+
+            downloadCSV(
+
+                "Profit-Loss-" + today() + ".csv",
+
+                ["Particulars","Amount"],
+
+                exportRows
+            );
+        }
+    };
+
+    generate();
+}
+
+/* =====================================
+   BALANCE SHEET
+===================================== */
+
+function balanceSheetPage() {
+
+    content("BALANCE SHEET", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>Closing Date</label>
+                <input id="bs-date" type="date"
+                    value="${today()}">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save" id="bs-generate">
+                Generate Balance Sheet
+            </button>
+
+            <button id="bs-print">
+                PDF / Print
+            </button>
+
+            <button id="bs-export">
+                Excel Export
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    let exportRows = [];
+
+    function generate() {
+
+        const date = $("bs-date").value;
+
+        if (!date) {
+
+            alert("Select closing date");
+            return false;
+        }
+
+        const assets = [];
+        const liabilities = [];
+        const equity = [];
+        const unclassified = [];
+
+        let retainedProfit = 0;
+
+        for (const a of db.accounts) {
+
+            const b = accountBalance(a.id,date);
+
+            if (b === 0) continue;
+
+            if (
+                a.type === "Income" ||
+                a.type === "Expense"
+            ) {
+
+                retainedProfit -= b;
+                continue;
+            }
+
+            if (a.type === "Capital") {
+
+                equity.push({
+                    name: a.name,
+                    amount: -b
+                });
+
+                continue;
+            }
+
+            if (a.type === "Other") {
+
+                unclassified.push({
+                    name: a.name,
+                    amount: b
+                });
+
+                continue;
+            }
+
+            if (b > 0) {
+
+                assets.push({
+                    name: a.name,
+                    amount: b
+                });
+
+            } else {
+
+                liabilities.push({
+                    name: a.name,
+                    amount: -b
+                });
+            }
+        }
+
+        equity.push({
+
+            name: "Accumulated Profit / Loss",
+
+            amount: round(retainedProfit)
+        });
+
+        const sum = list => round(
+
+            list.reduce(
+                (total,a) => total + a.amount,0
+            )
+        );
+
+        const totalAssets = sum(assets);
+        const totalLiabilities = sum(liabilities);
+        const totalEquity = sum(equity);
+
+        const totalLE = round(
+
+            totalLiabilities + totalEquity
+        );
+
+        const difference = round(
+
+            totalAssets - totalLE
+        );
+
+        const left = [
+
+            {
+                name:"LIABILITIES",
+                heading:true
+            },
+
+            ...liabilities,
+
+            {
+                name:"TOTAL LIABILITIES",
+                amount:totalLiabilities,
+                total:true
+            },
+
+            {
+                name:"EQUITY & CAPITAL",
+                heading:true
+            },
+
+            ...equity,
+
+            {
+                name:"TOTAL EQUITY",
+                amount:totalEquity,
+                total:true
+            }
+        ];
+
+        const right = [
+
+            {
+                name:"ASSETS",
+                heading:true
+            },
+
+            ...assets
+        ];
+
+        function renderCell(item) {
+
+            if (!item) return ["",""];
+
+            if (item.heading) {
+
+                return [
+
+                    `<strong style="color:#10243e">
+                        ${esc(item.name)}
+                    </strong>`,
+
+                    ""
+                ];
+            }
+
+            return [
+
+                item.total
+                    ? `<strong>${esc(item.name)}</strong>`
+                    : esc(item.name),
+
+                `<div class="amount">
+                    ${balance(item.amount)}
+                </div>`
+            ];
+        }
+
+        const rows = [];
+
+        for (
+            let i = 0;
+            i < Math.max(left.length,right.length);
+            i++
+        ) {
+
+            rows.push([
+
+                ...renderCell(left[i]),
+
+                ...renderCell(right[i])
+            ]);
+        }
+
+        const balanced =
+
+            Math.abs(difference) < 0.005 &&
+            unclassified.length === 0;
+
+        exportRows = [
+
+            ["LIABILITIES",""],
+
+            ...liabilities.map(a => [
+                a.name,a.amount
+            ]),
+
+            ["TOTAL LIABILITIES",totalLiabilities],
+
+            ["EQUITY",""],
+
+            ...equity.map(a => [
+                a.name,a.amount
+            ]),
+
+            ["TOTAL EQUITY",totalEquity],
+
+            ["TOTAL LIABILITIES & EQUITY",totalLE],
+
+            ["ASSETS",""],
+
+            ...assets.map(a => [
+                a.name,a.amount
+            ]),
+
+            ["TOTAL ASSETS",totalAssets],
+
+            ["DIFFERENCE",difference],
+
+            ["UNCLASSIFIED ACCOUNTS",""],
+
+            ...unclassified.map(a => [
+                a.name,a.amount
+            ])
+        ];
+
+        showReport(`
+
+            ${reportHeader(
+
+                "BALANCE SHEET",
+
+                "AS ON " + reportDate(date)
+            )}
+
+            ${table(
+
+                [
+                    "Liabilities & Equity",
+                    "Amount (Rs.)",
+                    "Assets",
+                    "Amount (Rs.)"
+                ],
+
+                rows,
+
+                `<tr>
+
+                    <td>TOTAL LIABILITIES & EQUITY</td>
+
+                    <td class="amount">
+                        ${money(totalLE)}
+                    </td>
+
+                    <td>TOTAL ASSETS</td>
+
+                    <td class="amount">
+                        ${money(totalAssets)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div style="padding:15px;
+                text-align:center;
+                margin-top:15px;
+                border:1px solid #cbd5e1">
+
+                <strong class="${balanced ?
+                    "positive" : "negative"}">
+
+                    ${balanced
+                        ? "BALANCE SHEET MATCHED"
+                        : "BALANCE SHEET NEEDS REVIEW"}
+
+                </strong>
+
+                <p>
+
+                    Difference:
+
+                    ${difference.toLocaleString("en-PK", {
+                        minimumFractionDigits:2,
+                        maximumFractionDigits:2
+                    })}
+
+                </p>
+
+            </div>
+
+            ${unclassified.length ? `
+
+                <h3>Unclassified Accounts</h3>
+
+                ${table(
+
+                    ["Account","Balance"],
+
+                    unclassified.map(a => [
+
+                        esc(a.name),
+                        balance(a.amount)
+                    ])
+                )}
+
+            ` : ""}
+
+            ${!balanced ? `
+
+                <p class="negative">
+
+                    Check opening balances,
+                    capital accounts and account types.
+                    No automatic adjustment has been made.
+
+                </p>
+
+            ` : ""}
+
+        `);
+
+        return true;
+    }
+
+    $("bs-generate").onclick = generate;
+
+    $("bs-print").onclick = () => {
+
+        if (generate()) {
+            printCurrentReport(true);
+        }
+    };
+
+    $("bs-export").onclick = () => {
+
+        if (generate()) {
+
+            downloadCSV(
+
+                "Balance-Sheet-" + dateForExport() + ".csv",
+
+                ["Particulars","Amount"],
+
+                exportRows
+            );
+        }
+    };
+
+    function dateForExport() {
+        return $("bs-date").value || today();
+    }
+
+    $("bs-date").onchange = generate;
+
+    generate();
+}
+
+/* REGISTER FINANCIAL REPORTS */
+
+pages["cash-report"] = cashReportPage;
+
+pages["profit-loss"] = profitLossPage;
+
+pages["balance-sheet"] = balanceSheetPage;
