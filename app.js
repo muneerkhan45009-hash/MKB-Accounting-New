@@ -6514,3 +6514,145 @@ if (!accountTypes.includes("Dasti")) {
 
     accountTypes.push("Dasti");
 }
+
+/* =====================================
+   HISTORICAL SALE COMPATIBILITY
+===================================== */
+
+const mkbNormalSaleCalc = saleCalc;
+
+saleCalc = function(s) {
+
+    if (!s.legacyAmounts) {
+
+        return mkbNormalSaleCalc(s);
+    }
+
+    const old = s.legacyAmounts;
+
+    const taxes = {
+
+        royalty: num(old.royalty),
+
+        fbr: num(old.fbr),
+
+        baloch: num(old.baloch),
+
+        jamadari: num(old.jamadari)
+    };
+
+    const totalTax = round(
+
+        Object.values(taxes)
+            .reduce((sum,v) => sum + v,0)
+    );
+
+    return {
+
+        ton: num(old.ton),
+
+        gross: num(old.gross),
+
+        taxes,
+
+        totalTax,
+
+        saafi: num(old.saafi)
+    };
+};
+
+/* ORIGINAL SQL DATA ARCHIVE */
+
+function legacyArchivePage() {
+
+    const archive = db.legacyArchive;
+
+    content("OLD SOFTWARE DATA", `
+
+        <div class="panel">
+
+            <h3>Historical Accounting Records</h3>
+
+            <p>
+                Original SQL records are preserved
+                separately for verification.
+            </p>
+
+            ${archive ? `
+
+                <p>
+                    Accounts:
+                    ${archive.accounts?.length || 0}
+                </p>
+
+                <p>
+                    Sale Master:
+                    ${archive.sales?.length || 0}
+                </p>
+
+                <p>
+                    Sale Detail:
+                    ${archive.saleDetails?.length || 0}
+                </p>
+
+                <p>
+                    Cash Books:
+                    ${archive.cashBooks?.length || 0}
+                </p>
+
+                <p>
+                    Cash Book Details:
+                    ${archive.cashDetails?.length || 0}
+                </p>
+
+            ` : `
+
+                <p>
+                    Historical data has not
+                    been imported yet.
+                </p>
+
+            `}
+
+        </div>
+
+        <div class="actions">
+
+            <button data-page="backup">
+                Data Backup
+            </button>
+
+            <button data-page="utilities">
+                Back
+            </button>
+
+        </div>
+    `);
+}
+
+pages["legacy-archive"] = legacyArchivePage;
+
+const mkbPreviousUtilities = pages.utilities;
+
+pages.utilities = function() {
+
+    mkbPreviousUtilities();
+
+    $("page-content").insertAdjacentHTML(
+
+        "beforeend", `
+
+            <div class="actions">
+
+                <button class="btn"
+                    data-page="legacy-archive">
+
+                    Old Software Data
+
+                </button>
+
+            </div>
+
+        `
+    );
+};
