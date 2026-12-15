@@ -4810,3 +4810,674 @@ pages["cash-report"] = cashReportPage;
 pages["profit-loss"] = profitLossPage;
 
 pages["balance-sheet"] = balanceSheetPage;
+
+/* =====================================
+   MKB ACCOUNTING
+   PARTNER PROFIT SHARING
+===================================== */
+
+function getPartners() {
+
+    if (!Array.isArray(db.partners)) {
+
+        db.partners = [
+
+            {
+                id: "partner-1",
+                name: "JAHANGIR KHAN",
+                percent: 62.5
+            },
+
+            {
+                id: "partner-2",
+                name: "KHUDA NAZAR",
+                percent: 32.5
+            },
+
+            {
+                id: "partner-3",
+                name: "ALAM KHAN",
+                percent: 5
+            }
+        ];
+    }
+
+    return db.partners;
+}
+
+/* PARTNER MASTER */
+
+function partnersPage() {
+
+    content("PARTNER MASTER", `
+
+        <form id="partner-form">
+
+            <div class="table-wrap">
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>Partner Name</th>
+                            <th>Share %</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="partner-rows"></tbody>
+
+                    <tfoot>
+                        <tr>
+                            <td>TOTAL SHARE</td>
+                            <td id="partner-total">0%</td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+
+                </table>
+
+            </div>
+
+            <button type="button"
+                class="btn"
+                id="add-partner">
+
+                + Add Partner
+
+            </button>
+
+            <div class="actions">
+
+                <button type="submit" class="save">
+                    Save Partners
+                </button>
+
+                <button type="button"
+                    data-page="profit-sharing">
+
+                    Profit Sharing Report
+
+                </button>
+
+            </div>
+
+        </form>
+    `);
+
+    function calculateTotal() {
+
+        const total = Array.from(
+
+            $("partner-rows")
+                .querySelectorAll(".partner-percent")
+
+        ).reduce((sum,input) =>
+
+            sum + num(input.value),0
+        );
+
+        $("partner-total").textContent =
+            round(total) + "%";
+
+        $("partner-total").className =
+            Math.abs(total - 100) < 0.000001
+                ? "positive" : "negative";
+    }
+
+    function addPartner(p = {}) {
+
+        const tr = document.createElement("tr");
+
+        tr.dataset.id = p.id || uid();
+
+        tr.innerHTML = `
+
+            <td>
+
+                <input class="partner-name"
+                    placeholder="Partner Name"
+                    value="${esc(p.name)}"
+                    required>
+
+            </td>
+
+            <td>
+
+                <input class="partner-percent"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value="${p.percent ?? ""}"
+                    required>
+
+            </td>
+
+            <td>
+
+                <button type="button"
+                    class="btn delete remove-partner">
+                    X
+                </button>
+
+            </td>
+        `;
+
+        $("partner-rows").appendChild(tr);
+
+        tr.querySelector(".partner-percent")
+            .oninput = calculateTotal;
+
+        tr.querySelector(".remove-partner")
+            .onclick = () => {
+
+                tr.remove();
+                calculateTotal();
+            };
+
+        calculateTotal();
+    }
+
+    getPartners().forEach(addPartner);
+
+    $("add-partner").onclick =
+        () => addPartner();
+
+    $("partner-form").onsubmit = e => {
+
+        e.preventDefault();
+
+        const partners = Array.from(
+
+            $("partner-rows")
+                .querySelectorAll("tr")
+
+        ).map(tr => ({
+
+            id: tr.dataset.id,
+
+            name: tr.querySelector(".partner-name")
+                .value.trim(),
+
+            percent: num(
+                tr.querySelector(".partner-percent")
+                    .value
+            )
+        }));
+
+        if (!partners.length ||
+            partners.some(p => !p.name ||
+                p.percent < 0 ||
+                p.percent > 100)) {
+
+            alert("Check partner names and shares");
+            return;
+        }
+
+        const names = partners.map(
+            p => p.name.toLowerCase()
+        );
+
+        if (new Set(names).size !== names.length) {
+
+            alert("Duplicate partner name");
+            return;
+        }
+
+        const total = partners.reduce(
+
+            (sum,p) => sum + p.percent,0
+        );
+
+        if (Math.abs(total - 100) > 0.000001) {
+
+            alert("Total partner share must be 100%");
+            return;
+        }
+
+        if (changeData(
+            "Partner Shares Updated",
+            () => {
+                db.partners = partners;
+            }
+        )) {
+
+            alert("Partners saved successfully");
+
+            partnersPage();
+        }
+    };
+}
+
+/* =====================================
+   PROFIT SHARING REPORT
+===================================== */
+
+function profitSharingPage() {
+
+    content("PARTNER PROFIT SHARING", `
+
+        <div class="form-grid">
+
+            <div>
+
+                <label>From Date</label>
+
+                <input id="ps-from"
+                    type="date"
+                    value="${today().slice(0,7)}-01">
+
+            </div>
+
+            <div>
+
+                <label>To Date</label>
+
+                <input id="ps-to"
+                    type="date"
+                    value="${today()}">
+
+            </div>
+
+            <div>
+
+                <label>Profit Calculation</label>
+
+                <select id="ps-mode">
+
+                    <option value="auto">
+                        Automatic Net Profit
+                    </option>
+
+                    <option value="manual">
+                        Manual Net Profit
+                    </option>
+
+                </select>
+
+            </div>
+
+            <div>
+
+                <label>Net Profit / Loss</label>
+
+                <input id="ps-profit"
+                    type="number"
+                    step="0.01"
+                    readonly>
+
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="ps-generate">
+
+                Calculate Profit Share
+
+            </button>
+
+            <button data-page="partners">
+                Edit Partners
+            </button>
+
+            <button id="ps-print">
+                PDF / Print
+            </button>
+
+            <button id="ps-export">
+                Excel Export
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    let exportRows = [];
+
+    function generate() {
+
+        const from = $("ps-from").value;
+        const to = $("ps-to").value;
+
+        const mode = $("ps-mode").value;
+
+        if (from && to && from > to) {
+
+            alert("Check date range");
+            return false;
+        }
+
+        if (mode === "auto") {
+
+            $("ps-profit").value =
+                profitCalculation(from,to).netProfit;
+        }
+
+        const profit = round(
+            num($("ps-profit").value)
+        );
+
+        const partners = getPartners();
+
+        const totalPercent = partners.reduce(
+
+            (sum,p) => sum + num(p.percent),0
+        );
+
+        if (!partners.length ||
+            Math.abs(totalPercent - 100) > 0.000001) {
+
+            alert("Partner shares must total 100%");
+            return false;
+        }
+
+        /* DISTRIBUTION WITH EXACT TOTAL */
+
+        const totalCents =
+            Math.round(profit * 100);
+
+        const absoluteCents =
+            Math.abs(totalCents);
+
+        const sign =
+            totalCents < 0 ? -1 : 1;
+
+        const allocation = partners.map((p,i) => {
+
+            const exact =
+                absoluteCents * p.percent / 100;
+
+            return {
+
+                index: i,
+                cents: Math.floor(exact),
+                fraction: exact - Math.floor(exact)
+            };
+        });
+
+        let remaining = absoluteCents -
+
+            allocation.reduce(
+                (sum,a) => sum + a.cents,0
+            );
+
+        const ranked = [...allocation].sort(
+
+            (a,b) =>
+                b.fraction - a.fraction ||
+                a.index - b.index
+        );
+
+        for (let i = 0; i < remaining; i++) {
+
+            ranked[i % ranked.length].cents++;
+        }
+
+        const rows = [];
+
+        exportRows = [];
+
+        let totalDistributed = 0;
+
+        partners.forEach((p,i) => {
+
+            const share =
+
+                sign * allocation[i].cents / 100;
+
+            totalDistributed += share;
+
+            rows.push([
+
+                i + 1,
+
+                esc(p.name),
+
+                p.percent + "%",
+
+                `<div class="amount">
+                    ${balance(share)}
+                </div>`
+            ]);
+
+            exportRows.push([
+
+                i + 1,
+                p.name,
+                p.percent,
+                share
+            ]);
+        });
+
+        totalDistributed = round(totalDistributed);
+
+        exportRows.push([
+
+            "",
+            "TOTAL",
+            100,
+            totalDistributed
+        ]);
+
+        showReport(`
+
+            ${reportHeader(
+
+                "PARTNER PROFIT SHARING",
+
+                (from ? reportDate(from) : "Beginning") +
+                " TO " +
+                (to ? reportDate(to) : "All Dates")
+            )}
+
+            <div style="text-align:center;
+                padding:18px;
+                background:#eef2f6;
+                margin-bottom:20px">
+
+                <strong>
+
+                    ${profit >= 0 ?
+                        "TOTAL NET PROFIT" :
+                        "TOTAL NET LOSS"}
+
+                </strong>
+
+                <h2>
+                    ${balance(profit)}
+                </h2>
+
+                <p>
+
+                    ${mode === "auto"
+                        ? "Automatic calculation"
+                        : "Manual profit calculation"}
+
+                </p>
+
+            </div>
+
+            ${table(
+
+                [
+                    "Sr.",
+                    "Partner Name",
+                    "Share %",
+                    "Amount (Rs.)"
+                ],
+
+                rows,
+
+                `<tr>
+
+                    <td colspan="2">
+                        TOTAL DISTRIBUTED
+                    </td>
+
+                    <td>100%</td>
+
+                    <td class="amount">
+                        ${balance(totalDistributed)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <p style="text-align:right">
+
+                <strong>Difference:</strong>
+
+                ${round(
+                    profit - totalDistributed
+                ).toFixed(2)}
+
+            </p>
+
+            <p style="font-size:12px">
+
+                This report calculates proposed
+                profit allocation only.
+                No capital or payment entries
+                have been posted.
+
+            </p>
+
+        `);
+
+        return true;
+    }
+
+    $("ps-mode").onchange = () => {
+
+        $("ps-profit").readOnly =
+            $("ps-mode").value === "auto";
+
+        generate();
+    };
+
+    $("ps-profit").oninput = generate;
+
+    $("ps-from").onchange = generate;
+    $("ps-to").onchange = generate;
+
+    $("ps-generate").onclick = generate;
+
+    $("ps-print").onclick = () => {
+
+        if (generate()) {
+
+            printCurrentReport(false);
+        }
+    };
+
+    $("ps-export").onclick = () => {
+
+        if (generate()) {
+
+            downloadCSV(
+
+                "Profit-Sharing-" + today() + ".csv",
+
+                [
+                    "Sr.",
+                    "Partner Name",
+                    "Share %",
+                    "Amount"
+                ],
+
+                exportRows
+            );
+        }
+    };
+
+    generate();
+}
+
+/* REGISTER PARTNER MODULE */
+
+pages.partners = partnersPage;
+
+pages["profit-sharing"] = profitSharingPage;
+
+/* ADD DESKTOP MENU OPTIONS */
+
+const mkbMasterMenu = Array.from(
+
+    document.querySelectorAll(".menu")
+
+).find(menu =>
+
+    menu.firstElementChild?.textContent.trim()
+        === "Master"
+);
+
+if (mkbMasterMenu) {
+
+    mkbMasterMenu.querySelector(".dropdown")
+        .insertAdjacentHTML("beforeend", `
+
+            <button data-page="partners">
+                Partner Master
+            </button>
+
+        `);
+}
+
+const mkbReportsMenu = Array.from(
+
+    document.querySelectorAll(".menu")
+
+).find(menu =>
+
+    menu.firstElementChild?.textContent.trim()
+        === "Reports"
+);
+
+if (mkbReportsMenu) {
+
+    mkbReportsMenu.querySelector(".dropdown")
+        .insertAdjacentHTML("beforeend", `
+
+            <button data-page="profit-sharing">
+                Profit Sharing
+            </button>
+
+        `);
+}
+
+/* ADD MOBILE REPORT OPTIONS */
+
+const mkbOriginalReportsPage = pages.reports;
+
+pages.reports = function() {
+
+    mkbOriginalReportsPage();
+
+    $("page-content").insertAdjacentHTML(
+        "beforeend", `
+
+        <div class="form-grid"
+            style="margin-top:15px">
+
+            <button class="btn"
+                data-page="profit-sharing">
+
+                Profit Sharing
+
+            </button>
+
+            <button class="btn"
+                data-page="partners">
+
+                Partner Master
+
+            </button>
+
+        </div>
+    `);
+};
