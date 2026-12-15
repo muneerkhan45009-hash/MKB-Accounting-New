@@ -2424,3 +2424,676 @@ document.addEventListener("click", e => {
         cashForm(button.dataset.editCash);
     }
 });
+
+/* =====================================
+   MKB ACCOUNTING
+   LEDGER & CUSTOMER BALANCE REPORTS
+===================================== */
+
+function reportDate(date) {
+    if (!date) return "";
+    return date.split("-").reverse().join("/")
+        .replace(/\/20(\d\d)$/, "/$1");
+}
+
+/* REPORT HEADER */
+
+function reportHeader(title, subtitle = "") {
+
+    return `
+        <div style="text-align:center;margin-bottom:18px">
+
+            <img src="logo.png"
+                style="width:65px;height:65px;
+                object-fit:contain">
+
+            <h2 style="margin:8px 0;color:#10243e">
+                MANZOOR KHAN AND BROTHER'S
+            </h2>
+
+            <h3 style="margin:8px 0;color:#10243e">
+                ${esc(title)}
+            </h3>
+
+            <p style="margin:6px 0">
+                ${esc(subtitle)}
+            </p>
+
+        </div>
+    `;
+}
+
+/* REPORT DISPLAY */
+
+function showReport(html) {
+
+    $("report-result").innerHTML = html;
+    $("print-area").innerHTML = html;
+}
+
+/* PDF PRINT */
+
+function printCurrentReport(landscape = false) {
+
+    if (!$("report-result")?.innerHTML.trim()) {
+        alert("Generate report first");
+        return;
+    }
+
+    let style = $("mkb-print-style");
+
+    if (!style) {
+
+        style = document.createElement("style");
+        style.id = "mkb-print-style";
+        document.head.appendChild(style);
+    }
+
+    style.textContent = `
+        @page {
+            size: A4 ${landscape ?
+                "landscape" : "portrait"};
+            margin: 8mm;
+        }
+
+        @media print {
+
+            #print-area table {
+                width: 100%;
+                min-width: 0 !important;
+                font-size: ${landscape ? "10pt" : "11pt"};
+                border-collapse: collapse;
+            }
+
+            #print-area th,
+            #print-area td {
+                padding: 5px;
+                border: 0.5px solid #64748b;
+            }
+
+            #print-area .table-wrap {
+                overflow: visible !important;
+            }
+
+            #print-area .positive {
+                color: #15803d !important;
+            }
+
+            #print-area .negative {
+                color: #dc2626 !important;
+            }
+
+            #print-area {
+                print-color-adjust: exact;
+                -webkit-print-color-adjust: exact;
+            }
+        }
+    `;
+
+    window.print();
+}
+
+/* =====================================
+   ACCOUNT LEDGER
+===================================== */
+
+function ledgerPage(accountId = "") {
+
+    content("ACCOUNT LEDGER", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>Account Name</label>
+
+                <input id="ledger-account"
+                    list="ledger-accounts"
+                    autocomplete="off"
+                    placeholder="Search account"
+                    value="${esc(accountName(accountId))}">
+
+                <datalist id="ledger-accounts">
+
+                    ${[...db.accounts]
+                        .sort((a,b) =>
+                            a.name.localeCompare(b.name))
+                        .map(a => `
+                            <option
+                                value="${esc(a.name)}">
+                            </option>
+                        `).join("")}
+
+                </datalist>
+            </div>
+
+            <div>
+                <label>From Date</label>
+                <input id="ledger-from"
+                    type="date">
+            </div>
+
+            <div>
+                <label>To Date</label>
+                <input id="ledger-to"
+                    type="date"
+                    value="${today()}">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="generate-ledger">
+                Generate Report
+            </button>
+
+            <button id="print-ledger">
+                PDF / Print
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    function generate() {
+
+        const name = $("ledger-account")
+            .value.trim().toLowerCase();
+
+        const account = db.accounts.find(a =>
+            a.name.trim().toLowerCase() === name
+        );
+
+        if (!account) {
+            alert("Select valid account");
+            return;
+        }
+
+        const from = $("ledger-from").value;
+        const to = $("ledger-to").value;
+
+        if (from && to && from > to) {
+            alert("Check date range");
+            return;
+        }
+
+        const entries = postings().filter(
+            p => p.account === account.id
+        );
+
+        let opening = num(account.opening);
+
+        for (const p of entries) {
+
+            if (from && p.date < from) {
+
+                opening += p.debit - p.credit;
+            }
+        }
+
+        opening = round(opening);
+
+        let running = opening;
+        let totalDebit = 0;
+        let totalCredit = 0;
+
+        const rows = [[
+
+            "",
+            "Opening Balance",
+            "",
+            "",
+            balance(opening)
+        ]];
+
+        for (const p of entries) {
+
+            if (from && p.date < from) continue;
+            if (to && p.date > to) continue;
+
+            totalDebit += p.debit;
+            totalCredit += p.credit;
+
+            running = round(
+                running + p.debit - p.credit
+            );
+
+            rows.push([
+
+                esc(reportDate(p.date)),
+
+                esc(p.details),
+
+                `<div class="amount">
+                    ${p.debit ? money(p.debit) : ""}
+                </div>`,
+
+                `<div class="amount">
+                    ${p.credit ? money(p.credit) : ""}
+                </div>`,
+
+                `<div class="amount">
+                    ${balance(running)}
+                </div>`
+            ]);
+        }
+
+        const html = `
+
+            ${reportHeader(
+                "ACCOUNT LEDGER",
+                (from ? reportDate(from) : "Beginning") +
+                " TO " +
+                (to ? reportDate(to) : "All Dates")
+            )}
+
+            <div class="panel">
+
+                <strong>Account:</strong>
+                ${esc(account.name)}
+
+                <br>
+
+                <strong>City:</strong>
+                ${esc(account.city || "-")}
+
+                <br>
+
+                <strong>Phone:</strong>
+                ${esc(account.phone || "-")}
+
+            </div>
+
+            ${table(
+
+                [
+                    "Date",
+                    "Details",
+                    "Banam",
+                    "Jama",
+                    "Balance"
+                ],
+
+                rows,
+
+                `<tr>
+
+                    <td colspan="2">
+                        TOTAL
+                    </td>
+
+                    <td class="amount">
+                        ${money(totalDebit)}
+                    </td>
+
+                    <td class="amount">
+                        ${money(totalCredit)}
+                    </td>
+
+                    <td class="amount">
+                        ${balance(running)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div style="text-align:right;
+                font-size:17px;margin-top:18px">
+
+                <strong>Closing Balance:</strong>
+
+                ${balance(running)}
+
+            </div>
+        `;
+
+        showReport(html);
+    }
+
+    $("generate-ledger").onclick = generate;
+
+    $("print-ledger").onclick =
+        () => printCurrentReport(false);
+
+    if (accountId) generate();
+}
+
+/* =====================================
+   CUSTOMER BALANCE REPORT
+===================================== */
+
+function customerBalancePage() {
+
+    content("CUSTOMER BALANCE REPORT", `
+
+        <div class="form-grid">
+
+            <div>
+                <label>Closing Date</label>
+
+                <input id="balance-date"
+                    type="date"
+                    value="${today()}">
+            </div>
+
+            <div>
+                <label>Account Type</label>
+
+                <select id="balance-type">
+
+                    <option value="Customer">
+                        Customers
+                    </option>
+
+                    <option value="">
+                        All Accounts
+                    </option>
+
+                    ${accountTypes
+                        .filter(t => t !== "Customer")
+                        .map(t => `
+                            <option value="${esc(t)}">
+                                ${esc(t)}
+                            </option>
+                        `).join("")}
+
+                </select>
+            </div>
+
+            <div>
+                <label>Balance Type</label>
+
+                <select id="balance-side">
+
+                    <option value="all">
+                        All Balances
+                    </option>
+
+                    <option value="debit">
+                        Banam / Receivable
+                    </option>
+
+                    <option value="credit">
+                        Jama / Credit Balance
+                    </option>
+
+                    <option value="nonzero">
+                        Non-Zero Balances
+                    </option>
+
+                </select>
+            </div>
+
+            <div>
+                <label>Find Account</label>
+
+                <input id="balance-search"
+                    placeholder="Account name or city">
+            </div>
+
+        </div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="generate-balances">
+                Generate Report
+            </button>
+
+            <button id="print-balances">
+                PDF / Print
+            </button>
+
+        </div>
+
+        <div id="report-result"></div>
+    `);
+
+    function generate() {
+
+        const date = $("balance-date").value;
+        const type = $("balance-type").value;
+        const side = $("balance-side").value;
+
+        const q = $("balance-search")
+            .value.trim().toLowerCase();
+
+        if (!date) {
+            alert("Select closing date");
+            return;
+        }
+
+        const list = db.accounts
+
+            .filter(a =>
+                !type || a.type === type
+            )
+
+            .filter(a =>
+
+                (
+                    a.name + " " +
+                    (a.city || "")
+                ).toLowerCase().includes(q)
+            )
+
+            .map(a => ({
+
+                ...a,
+
+                currentBalance:
+                    accountBalance(a.id, date)
+            }))
+
+            .filter(a => {
+
+                const b = a.currentBalance;
+
+                if (side === "debit") return b > 0;
+                if (side === "credit") return b < 0;
+                if (side === "nonzero") return b !== 0;
+
+                return true;
+            })
+
+            .sort((a,b) =>
+                a.name.localeCompare(b.name)
+            );
+
+        let totalDebit = 0;
+        let totalCredit = 0;
+
+        const rows = list.map((a,i) => {
+
+            const b = a.currentBalance;
+
+            const debit = Math.max(0, b);
+            const credit = Math.max(0, -b);
+
+            totalDebit += debit;
+            totalCredit += credit;
+
+            return [
+
+                i + 1,
+
+                esc(a.name),
+
+                esc(a.city || ""),
+
+                `<div class="amount positive">
+                    ${debit ? money(debit) : ""}
+                </div>`,
+
+                `<div class="amount negative">
+                    ${credit ? money(credit) : ""}
+                </div>`,
+
+                `<div class="amount">
+                    ${balance(b)}
+                </div>`
+            ];
+        });
+
+        const html = `
+
+            ${reportHeader(
+                type
+                    ? type.toUpperCase() + " BALANCE REPORT"
+                    : "ALL ACCOUNTS BALANCE REPORT",
+
+                "AS ON " + reportDate(date)
+            )}
+
+            ${table(
+
+                [
+                    "Sr.",
+                    "Account Name",
+                    "City",
+                    "Banam",
+                    "Jama",
+                    "Balance"
+                ],
+
+                rows,
+
+                `<tr>
+
+                    <td colspan="3">
+                        TOTAL
+                    </td>
+
+                    <td class="amount positive">
+                        ${money(totalDebit)}
+                    </td>
+
+                    <td class="amount negative">
+                        ${money(totalCredit)}
+                    </td>
+
+                    <td class="amount">
+                        ${balance(
+                            totalDebit - totalCredit
+                        )}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div class="form-grid"
+                style="margin-top:20px">
+
+                <div class="panel">
+
+                    <strong>Total Banam</strong>
+
+                    <h3 class="positive">
+                        ${money(totalDebit)}
+                    </h3>
+
+                </div>
+
+                <div class="panel">
+
+                    <strong>Total Jama</strong>
+
+                    <h3 class="negative">
+                        ${money(totalCredit)}
+                    </h3>
+
+                </div>
+
+                <div class="panel">
+
+                    <strong>Net Balance</strong>
+
+                    <h3>
+                        ${balance(
+                            totalDebit - totalCredit
+                        )}
+                    </h3>
+
+                </div>
+
+            </div>
+        `;
+
+        showReport(html);
+    }
+
+    $("generate-balances").onclick = generate;
+
+    $("print-balances").onclick =
+        () => printCurrentReport(false);
+
+    $("balance-search").oninput = generate;
+
+    $("balance-type").onchange = generate;
+    $("balance-side").onchange = generate;
+    $("balance-date").onchange = generate;
+
+    generate();
+}
+
+/* =====================================
+   REPORTS MENU
+===================================== */
+
+function reportsPage() {
+
+    const reports = [
+
+        ["ledger", "Account Ledger"],
+
+        ["customer-balance", "Customer Balance"],
+
+        ["cash-report", "Cash Book Report"],
+
+        ["sale-report", "Sale Report"],
+
+        ["royalty", "Royalty Report"],
+
+        ["fbr", "FBR Tax Report"],
+
+        ["baloch", "Balouch Tax Report"],
+
+        ["jamadari", "Jamadari Report"],
+
+        ["saafi", "Saafi Report"],
+
+        ["profit-loss", "Profit & Loss"],
+
+        ["balance-sheet", "Balance Sheet"]
+    ];
+
+    content("REPORTS", `
+
+        <div class="form-grid">
+
+            ${reports.map(([page,name]) => `
+
+                <button class="btn"
+                    style="min-height:65px"
+                    data-page="${esc(page)}">
+
+                    ${esc(name)}
+
+                </button>
+
+            `).join("")}
+
+        </div>
+    `);
+}
+
+/* REGISTER REPORT MODULES */
+
+pages.ledger = () => ledgerPage();
+
+pages["customer-balance"] =
+    customerBalancePage;
+
+pages.reports = reportsPage;
