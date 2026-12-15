@@ -7522,3 +7522,49 @@ pages.utilities = function() {
         `
     );
 };
+
+/* DASTI ACCOUNT DASHBOARD */
+
+if (!accountTypes.includes("Dasti")) {
+    accountTypes.push("Dasti");
+}
+
+refreshDashboard = function() {
+
+    let cash = 0;
+    let receivable = 0;
+    let payable = 0;
+
+    for (const a of db.accounts) {
+
+        const b = accountBalance(a.id);
+
+        if (a.type === "Cash") {
+            cash += b;
+        }
+
+        if (
+            ["Customer", "Dasti", "Supplier"]
+                .includes(a.type) && b > 0
+        ) {
+            receivable += b;
+        }
+
+        if (
+            ["Customer", "Dasti", "Supplier", "Payable"]
+                .includes(a.type) && b < 0
+        ) {
+            payable += Math.abs(b);
+        }
+    }
+
+    $("cash-balance").innerHTML = balance(cash);
+
+    $("receivable-balance").innerHTML =
+        balance(receivable);
+
+    $("payable-balance").innerHTML =
+        balance(-payable);
+};
+
+refreshDashboard();
