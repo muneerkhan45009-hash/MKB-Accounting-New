@@ -6505,3 +6505,12 @@ if (mkbMobileDashboard) {
         `
     );
 }
+
+/* =====================================
+   OLD SOFTWARE COMPATIBILITY
+===================================== */
+
+if (!accountTypes.includes("Dasti")) {
+
+    accountTypes.push("Dasti");
+}
