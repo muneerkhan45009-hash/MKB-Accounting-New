@@ -6656,3 +6656,321 @@ pages.utilities = function() {
         `
     );
 };
+
+/* =====================================
+   MKB ACCOUNTING
+   PRIVATE SQL ARCHIVE IMPORT
+===================================== */
+
+function oldDataImportPage() {
+
+    content("IMPORT OLD SOFTWARE DATA", `
+
+        <div class="panel">
+
+            <h3>Import SQL Archive</h3>
+
+            <p>
+                Select MKB-Private-SQL-Archive.json
+            </p>
+
+            <input type="file"
+                id="old-data-file"
+                accept=".json,application/json">
+
+        </div>
+
+        <div id="old-data-preview"></div>
+
+        <div class="actions">
+
+            <button class="save"
+                id="old-data-import"
+                disabled>
+
+                Import Original Records
+
+            </button>
+
+            <button data-page="legacy-archive">
+                View Old Data
+            </button>
+
+            <button data-page="utilities">
+                Cancel
+            </button>
+
+        </div>
+
+    `);
+
+    let archive = null;
+    let selection = 0;
+
+    const input = $("old-data-file");
+    const preview = $("old-data-preview");
+    const importButton = $("old-data-import");
+
+    input.onchange = async function() {
+
+        const current = ++selection;
+
+        archive = null;
+
+        importButton.disabled = true;
+
+        preview.innerHTML = "";
+
+        const file = input.files[0];
+
+        if (!file) return;
+
+        try {
+
+            if (file.size > 20 * 1024 * 1024) {
+
+                throw new Error("File is too large");
+            }
+
+            const data = JSON.parse(
+                await file.text()
+            );
+
+            if (
+                current !== selection ||
+                !input.isConnected
+            ) return;
+
+            if (
+                data.format !== "MKB-SQL-Archive-v1"
+            ) {
+
+                throw new Error(
+                    "Invalid SQL archive format"
+                );
+            }
+
+            const old = data.legacyArchive;
+
+            const fields = {
+
+                accounts: [
+                    "ACID",
+                    "ACName",
+                    "ACType",
+                    "ACDebit",
+                    "ACCredit"
+                ],
+
+                sales: [
+                    "TransID",
+                    "TransDate",
+                    "CustomerID",
+                    "TotalQty",
+                    "GrandTotal",
+                    "Saafi"
+                ],
+
+                saleDetails: [
+                    "TransIDM",
+                    "Qty",
+                    "Rate",
+                    "Amount"
+                ],
+
+                cashBooks: [
+                    "CBDate",
+                    "CBPrvCash",
+                    "CBBalance"
+                ],
+
+                cashDetails: [
+                    "CBDDate",
+                    "CBDAccountID",
+                    "CBDDebit",
+                    "CBDCredit"
+                ]
+            };
+
+            for (const [key,required] of
+                Object.entries(fields)) {
+
+                if (!Array.isArray(old?.[key])) {
+
+                    throw new Error(
+                        "Missing records: " + key
+                    );
+                }
+
+                for (const row of old[key]) {
+
+                    if (!row ||
+                        !required.every(field =>
+
+                            Object.prototype
+                                .hasOwnProperty.call(
+                                    row,field
+                                )
+
+                        )) {
+
+                        throw new Error(
+                            "Invalid record: " + key
+                        );
+                    }
+                }
+            }
+
+            archive = old;
+
+            preview.innerHTML = `
+
+                <div class="panel">
+
+                    <h3 class="positive">
+                        Archive Structure Verified
+                    </h3>
+
+                    ${table(
+
+                        ["Particulars","Records"],
+
+                        [
+
+                            ["Accounts",
+                                old.accounts.length],
+
+                            ["Sale Master",
+                                old.sales.length],
+
+                            ["Sale Detail",
+                                old.saleDetails.length],
+
+                            ["Cash Books",
+                                old.cashBooks.length],
+
+                            ["Cash Book Details",
+                                old.cashDetails.length]
+                        ]
+                    )}
+
+                </div>
+
+                <p>
+                    Original records will be saved
+                    separately. Current ledger
+                    balances will not change.
+                </p>
+
+            `;
+
+            importButton.disabled = false;
+
+        } catch(error) {
+
+            if (
+                current !== selection ||
+                !input.isConnected
+            ) return;
+
+            preview.innerHTML = `
+
+                <div class="panel negative">
+
+                    ${esc(error.message)}
+
+                </div>
+
+            `;
+        }
+    };
+
+    importButton.onclick = function() {
+
+        if (!archive) return;
+
+        if (db.legacyArchive) {
+
+            alert(
+                "An SQL archive already exists. " +
+                "Duplicate import has been blocked."
+            );
+
+            return;
+        }
+
+        if (!confirm(
+
+            "Save original SQL archive on this device?"
+
+        )) return;
+
+        try {
+
+            downloadBackup(
+                db,
+                "MKB-Before-SQL-Import"
+            );
+
+        } catch(error) {
+
+            alert(error.message);
+            return;
+        }
+
+        if (!confirm(
+
+            "Verify that the safety backup downloaded. Continue?"
+
+        )) return;
+
+        if (changeData(
+
+            "Original SQL Archive Imported",
+
+            () => {
+
+                db.legacyArchive = JSON.parse(
+                    JSON.stringify(archive)
+                );
+            }
+
+        )) {
+
+            alert(
+                "Original SQL records imported successfully"
+            );
+
+            legacyArchivePage();
+        }
+    };
+}
+
+/* REGISTER SQL IMPORT PAGE */
+
+pages["old-data-import"] = oldDataImportPage;
+
+const mkbUtilitiesBeforeImport = pages.utilities;
+
+pages.utilities = function() {
+
+    mkbUtilitiesBeforeImport();
+
+    $("page-content").insertAdjacentHTML(
+
+        "beforeend", `
+
+            <div class="actions">
+
+                <button class="btn save"
+                    data-page="old-data-import">
+
+                    Import Old Software Data
+
+                </button>
+
+            </div>
+
+        `
+    );
+};
