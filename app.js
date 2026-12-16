@@ -10414,3 +10414,598 @@ pages["profit-loss"] = function() {
     };
 
 })();
+/* MKB NEW - PRIVATE CLOUD SYNC */
+
+(() => {
+    if(window.mkbNewCloudSync)return;
+    window.mkbNewCloudSync=true;
+
+    const CONFIG = {
+        apiKey:"AIzaSyCq75OxUNwUhwR5v4FO3sG9hgANcln2LAw",
+        authDomain:"mkb-accounting.firebaseapp.com",
+        projectId:"mkb-accounting",
+        storageBucket:"mkb-accounting.firebasestorage.app",
+        messagingSenderId:"812989024424",
+        appId:"1:812989024424:web:7b85e2ded05a97700dda9d"
+    };
+
+    const OWNER = "35cJz73t1YadpSrZR90XONXSrZo2";
+    const SDK = "https://www.gstatic.com/firebasejs/13.5.1/";
+    const META = KEY+"_NEW_CLOUD_V1";
+    const FORMAT = "MKB-NEW-SYNC-1";
+    const PART = 120000;
+    const LIMIT = 40;
+
+    let auth, fs, A, F, init, user, unsubscribe;
+    let busy=false, again=false, timer;
+    let known=localStorage.getItem(KEY);
+    let message="Local Mode";
+
+    const status=text=>{
+        message=text;
+        if($("sync-status"))
+            $("sync-status").textContent=text;
+        if($("cloud-message"))
+            $("cloud-message").textContent=text;
+    };
+
+    const readLocal=()=>
+        localStorage.getItem(KEY) || JSON.stringify(db);
+
+    const editing=()=>Boolean(
+        document.querySelector("#page-content form")
+    );
+
+    const headRef=()=>
+        F.doc(fs,"mkbAccountingNew",OWNER);
+
+    const partRef=i=>
+        F.doc(fs,"mkbAccountingNew",OWNER,"chunks",String(i));
+
+    const hash=async text=>Array.from(
+        new Uint8Array(await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(text)
+        ))
+    ).map(b=>b.toString(16).padStart(2,"0")).join("");
+
+    function marker(){
+        try{
+            const m=JSON.parse(
+                localStorage.getItem(META)||"null"
+            );
+            return m?.uid===OWNER?m:null;
+        }catch(e){return null;}
+    }
+
+    function mark(h){
+        localStorage.setItem(META,JSON.stringify({
+            uid:OWNER,
+            rev:h.rev,
+            hash:h.hash
+        }));
+    }
+
+    function checkHead(h){
+        if(!h || h.format!==FORMAT ||
+            typeof h.rev!=="string" ||
+            typeof h.hash!=="string" ||
+            !Number.isInteger(h.count) ||
+            h.count<1 || h.count>LIMIT)
+            throw Error("Invalid cloud data header");
+    }
+
+    async function remoteHead(){
+        const snap=await F.getDocFromServer(headRef());
+        if(!snap.exists())return null;
+        const h=snap.data();
+        checkHead(h);
+        return h;
+    }
+
+    function pristine(text){
+        try{
+            return JSON.stringify(JSON.parse(text))
+                ===JSON.stringify(initialData());
+        }catch(e){return false;}
+    }
+
+    function encode(text){
+        const bytes=new TextEncoder().encode(text);
+        const parts=[];
+
+        for(let i=0;i<bytes.length;i+=PART){
+            const piece=bytes.subarray(i,i+PART);
+            let binary="";
+
+            for(let j=0;j<piece.length;j+=8192)
+                binary+=String.fromCharCode(
+                    ...piece.subarray(j,j+8192)
+                );
+
+            parts.push(btoa(binary));
+        }
+
+        if(!parts.length || parts.length>LIMIT)
+            throw Error("Cloud backup too large");
+
+        return parts;
+    }
+
+    async function readCloud(h){
+        checkHead(h);
+
+        const parts=await Promise.all(
+            Array.from({length:h.count},(_,i)=>
+                F.getDocFromServer(partRef(i))
+            )
+        );
+
+        const arrays=parts.map(s=>{
+            if(!s.exists() || s.data().rev!==h.rev)
+                throw Error("Cloud changed; please sync again");
+
+            return Uint8Array.from(
+                atob(s.data().data),
+                c=>c.charCodeAt(0)
+            );
+        });
+
+        const bytes=new Uint8Array(
+            arrays.reduce((n,a)=>n+a.length,0)
+        );
+
+        let pos=0;
+
+        for(const a of arrays){
+            bytes.set(a,pos);
+            pos+=a.length;
+        }
+
+        const text=new TextDecoder(
+            "utf-8",{fatal:true}
+        ).decode(bytes);
+
+        if(await hash(text)!==h.hash)
+            throw Error("Cloud backup verification failed");
+
+        validateBackup(JSON.parse(text));
+
+        return text;
+    }
+
+    async function writeCloud(expected,text,digest){
+        validateBackup(JSON.parse(text));
+
+        const parts=encode(text);
+
+        const h={
+            format:FORMAT,
+            rev:crypto.randomUUID(),
+            hash:digest,
+            count:parts.length
+        };
+
+        await F.runTransaction(fs,async tx=>{
+            const snap=await tx.get(headRef());
+            const old=snap.exists()?snap.data():null;
+
+            if(old)checkHead(old);
+
+            if((old?.rev||null)!==expected)
+                throw Error(
+                    "Cloud changed; sync stopped to protect data"
+                );
+
+            for(let i=0;i<parts.length;i++)
+                tx.set(partRef(i),{
+                    rev:h.rev,
+                    data:parts[i]
+                });
+
+            for(let i=parts.length;i<(old?.count||0);i++)
+                tx.delete(partRef(i));
+
+            tx.set(headRef(),{
+                ...h,
+                updatedAt:F.serverTimestamp()
+            });
+        });
+
+        mark(h);
+    }
+
+    async function synchronize(mode="auto"){
+        if(!user || user.uid!==OWNER || !navigator.onLine)
+            return;
+
+        if(busy){
+            if(mode==="upload")
+                alert("Wait for cloud checking to finish, then click Upload Desktop Data again.");
+            else again=true;
+            return;
+        }
+
+        busy=true;
+
+        try{
+            status("Checking Cloud...");
+
+            if(localStorage.getItem(KEY)!==known){
+                status("Local Data Changed - Reload App");
+                return;
+            }
+
+            const local=readLocal();
+            const digest=await hash(local);
+            const last=marker();
+            const head=await remoteHead();
+
+            if(!head){
+                if(mode==="upload" && !pristine(local)){
+                    if(last)
+                        throw Error(
+                            "Previous cloud backup missing; review before upload"
+                        );
+
+                    await writeCloud(null,local,digest);
+                    status("Cloud Connected");
+                }else{
+                    status("Cloud empty - Upload Desktop Data");
+                }
+
+                return;
+            }
+
+            if(head.hash===digest){
+                mark(head);
+                status("Cloud Connected");
+                return;
+            }
+
+            if(last && last.rev===head.rev){
+                if(last.hash!==head.hash)
+                    throw Error("Cloud revision mismatch");
+
+                await writeCloud(head.rev,local,digest);
+                status("Cloud Connected");
+                return;
+            }
+
+            const safePull=(!last && pristine(local)) ||
+                (last && last.hash===digest);
+
+            if(!safePull){
+                status("Sync Conflict - Both Copies Protected");
+                return;
+            }
+
+            if(editing()){
+                status("Cloud Update Waiting - Finish Entry");
+                return;
+            }
+
+            const text=await readCloud(head);
+
+            if(readLocal()!==local || editing()){
+                status("Cloud Update Waiting");
+                again=true;
+                return;
+            }
+
+            const data=JSON.parse(text);
+
+            localStorage.setItem(KEY,text);
+            known=text;
+            db=data;
+
+            mark(head);
+            refreshDashboard();
+
+            status("Cloud Connected - Updated");
+
+        }catch(e){
+            status("Sync Paused - "+e.message);
+        }finally{
+            busy=false;
+
+            if(again){
+                again=false;
+                schedule();
+            }
+        }
+    }
+
+    function schedule(){
+        if(!user)return;
+
+        clearTimeout(timer);
+
+        timer=setTimeout(
+            ()=>synchronize(),600
+        );
+    }
+
+    const saveLocal=saveData;
+
+    saveData=function(){
+        if(localStorage.getItem(KEY)!==known){
+            alert("Another window changed the data. Reload before saving.");
+            return false;
+        }
+
+        const ok=saveLocal();
+
+        if(ok){
+            known=localStorage.getItem(KEY);
+
+            status(user
+                ?"Saved Locally - Sync Pending"
+                :"Local Mode"
+            );
+
+            schedule();
+        }
+
+        return ok;
+    };
+
+    const priorOpen=openPage;
+
+    openPage=function(page){
+        priorOpen(page);
+        schedule();
+    };
+
+    window.addEventListener("storage",e=>{
+        if(e.key===KEY && e.newValue && !editing()){
+            try{
+                const data=JSON.parse(e.newValue);
+
+                validateBackup(data);
+
+                db=data;
+                known=e.newValue;
+
+                refreshDashboard();
+                schedule();
+
+            }catch(error){
+                status("Local data review needed");
+            }
+        }
+    });
+
+    window.addEventListener("online",()=>{
+        initialize().then(schedule).catch(
+            ()=>status("Local Mode - Cloud Unavailable")
+        );
+    });
+
+    window.addEventListener("offline",()=>{
+        status("Offline - Local Data Safe");
+    });
+
+    function cloudPage(){
+        content("CLOUD SYNC",`
+            <div class="panel" id="cloud-message">
+                ${esc(message)}
+            </div>
+
+            ${user?`
+                <p>Signed in:
+                    ${esc(user.email||"MKB account")}
+                </p>
+
+                <div class="actions">
+                    <button class="save" id="cloud-now">
+                        Sync Now
+                    </button>
+
+                    <button id="cloud-upload">
+                        Upload Desktop Data
+                    </button>
+
+                    <button id="cloud-backup">
+                        Download Cloud Backup
+                    </button>
+
+                    <button id="cloud-logout">
+                        Logout
+                    </button>
+                </div>
+
+                <p>Use Upload Desktop Data only for the first cloud setup.
+                If both devices were changed offline,
+                sync stops instead of replacing either copy.</p>
+            `:`
+                <div class="form-grid">
+                    <div>
+                        <label>Email</label>
+                        <input id="cloud-email"
+                            type="email"
+                            autocomplete="username">
+                    </div>
+
+                    <div>
+                        <label>Password</label>
+                        <input id="cloud-password"
+                            type="password"
+                            autocomplete="current-password">
+                    </div>
+                </div>
+
+                <div class="actions">
+                    <button class="save" id="cloud-login">
+                        Login
+                    </button>
+                </div>
+
+                <p>Use your existing MKB Firebase login.
+                Local data is available without internet.
+                Login protects cloud access, not files
+                already saved on this device.</p>
+            `}
+        `);
+
+        if(user){
+            $("cloud-now").onclick=()=>synchronize();
+
+            $("cloud-upload").onclick=()=>{
+                if(confirm(
+                    "Upload this desktop's current data to the private MKB cloud?"
+                ))
+                    synchronize("upload");
+            };
+
+            $("cloud-backup").onclick=async()=>{
+                try{
+                    const h=await remoteHead();
+
+                    if(!h)throw Error("Cloud is empty");
+
+                    downloadBackup(
+                        JSON.parse(await readCloud(h)),
+                        "MKB-Cloud-Backup"
+                    );
+
+                }catch(e){status(e.message);}
+            };
+
+            $("cloud-logout").onclick=async()=>{
+                if(busy){
+                    alert("Wait for sync to finish");
+                    return;
+                }
+
+                await A.signOut(auth);
+            };
+
+        }else{
+
+            $("cloud-login").onclick=async()=>{
+                const email=$("cloud-email").value.trim();
+                const password=$("cloud-password").value;
+
+                if(!email || !password){
+                    alert("Enter email and password");
+                    return;
+                }
+
+                try{
+                    await initialize();
+
+                    await A.signInWithEmailAndPassword(
+                        auth,email,password
+                    );
+
+                }catch(e){
+                    status("Login failed - "+(e.code||e.message));
+                }
+            };
+        }
+    }
+
+    async function initialize(){
+        if(init)return init;
+
+        init=(async()=>{
+            const [app,authentication,firestore]=
+                await Promise.all([
+                    import(SDK+"firebase-app.js"),
+                    import(SDK+"firebase-auth.js"),
+                    import(SDK+"firebase-firestore.js")
+                ]);
+
+            A=authentication;
+            F=firestore;
+
+            const client=app.initializeApp(
+                CONFIG,"mkb-new"
+            );
+
+            auth=A.getAuth(client);
+            fs=F.getFirestore(client);
+
+            A.onAuthStateChanged(auth,async account=>{
+                if(unsubscribe){
+                    unsubscribe();
+                    unsubscribe=null;
+                }
+
+                user=null;
+
+                if(account && account.uid===OWNER){
+                    user=account;
+
+                    status("Checking Cloud...");
+
+                    unsubscribe=F.onSnapshot(
+                        headRef(),
+                        {includeMetadataChanges:true},
+
+                        snap=>{
+                            if(!snap.metadata.fromCache &&
+                                !snap.metadata.hasPendingWrites)
+                                schedule();
+                        },
+
+                        ()=>status("Cloud Unavailable - Local Mode")
+                    );
+
+                    schedule();
+
+                }else{
+                    status("Local Mode");
+
+                    if(account)
+                        await A.signOut(auth);
+                }
+
+                if($("cloud-message"))
+                    cloudPage();
+            });
+        })();
+
+        try{
+            await init;
+        }catch(e){
+            init=null;
+            status("Local Mode - Cloud Unavailable");
+            throw e;
+        }
+    }
+
+    pages["cloud-sync"]=cloudPage;
+
+    const menu=Array.from(
+        document.querySelectorAll(".menu")
+    ).find(m=>
+        m.firstElementChild?.textContent.trim()==="File"
+    );
+
+    if(menu?.querySelector(".dropdown"))
+        menu.querySelector(".dropdown").insertAdjacentHTML(
+            "beforeend",
+            '<button data-page="cloud-sync">Cloud Sync / Login</button>'
+        );
+
+    const oldTools=pages.utilities;
+
+    pages.utilities=function(){
+        if(oldTools)oldTools();
+
+        $("page-content").insertAdjacentHTML(
+            "afterbegin",
+            '<div class="actions"><button class="save" data-page="cloud-sync">Cloud Sync / Login</button></div>'
+        );
+    };
+
+    if($("sync-status")){
+        $("sync-status").style.cursor="pointer";
+        $("sync-status").onclick=cloudPage;
+    }
+
+    initialize().catch(()=>{});
+
+})();
