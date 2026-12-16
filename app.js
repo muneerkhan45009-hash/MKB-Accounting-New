@@ -9607,3 +9607,810 @@ pages["profit-loss"] = function() {
     };
 
 })();
+/* MKB - MONTHLY BALANCE SHEET */
+
+(() => {
+
+    function monthlyStatement(from,to) {
+
+        const assets = [];
+        const receivables = [];
+        const payables = [];
+        const capital = [];
+        const unclassified = [];
+
+        const office = db.accounts.find(a =>
+            a.id==="sql-account-7" &&
+            a.type==="Expense"
+        ) || db.accounts.find(a =>
+            a.type==="Expense" &&
+            a.name.trim().toUpperCase()==="OFFICE KHARCHA"
+        );
+
+        const site = db.accounts.find(a =>
+            a.id==="sql-account-8" &&
+            a.type==="Expense"
+        ) || db.accounts.find(a =>
+            a.type==="Expense" &&
+            a.name.trim().toUpperCase()==="SITE KHARCHA"
+        );
+
+        if (!office || !site || office.id===site.id) {
+            throw Error("Office or Site Expense account missing");
+        }
+
+        const period = postings().filter(p =>
+            p.date>=from && p.date<=to
+        );
+
+        const movement = id => round(
+            period.filter(p=>p.account===id)
+                .reduce(
+                    (n,p)=>n+p.debit-p.credit,0
+                )
+        );
+
+        const mineNet = round(
+
+            db.sales.filter(s=>
+                s.date>=from && s.date<=to
+            ).reduce(
+                (n,s)=>n+saleCalc(s).saafi,0
+            )
+
+            - movement(office.id)
+            - movement(site.id)
+        );
+
+        let accumulated = 0;
+
+        for (const a of db.accounts) {
+
+            const b = accountBalance(a.id,to);
+
+            const legacyCounterparty =
+                a.type==="Expense" &&
+                a.legacyType==="Expense" &&
+                a.id!==office.id &&
+                a.id!==site.id;
+
+            if (
+                a.type==="Income" ||
+                (
+                    a.type==="Expense" &&
+                    !legacyCounterparty
+                )
+            ) {
+                accumulated -= b;
+                continue;
+            }
+
+            if (a.type==="Capital") {
+
+                if (b) capital.push({
+                    name:a.name,
+                    amount:-b
+                });
+
+                continue;
+            }
+
+            if (a.type==="Other") {
+
+                if (b) unclassified.push({
+                    name:a.name,
+                    amount:b
+                });
+
+                continue;
+            }
+
+            if (
+                ["Cash","Bank"].includes(a.type) &&
+                b>=0
+            ) {
+
+                assets.push({
+                    name:a.name,
+                    amount:b
+                });
+
+            } else if (b>0) {
+
+                const list = a.type==="Asset"
+                    ? assets : receivables;
+
+                list.push({
+                    name:a.name,
+                    amount:b
+                });
+
+            } else if (b<0) {
+
+                payables.push({
+                    name:a.name,
+                    amount:-b
+                });
+            }
+        }
+
+        accumulated = round(accumulated);
+
+        const remaining = round(
+            accumulated-mineNet
+        );
+
+        const partners = getPartners();
+
+        const percent = partners.reduce(
+            (n,p)=>n+num(p.percent),0
+        );
+
+        if (
+            !partners.length ||
+            Math.abs(percent-100)>.000001
+        ) {
+            throw Error("Partner shares must total 100%");
+        }
+
+        const cents = Math.round(mineNet*100);
+
+        const sign = cents<0 ? -1:1;
+
+        const alloc = partners.map((p,i)=>{
+
+            const exact =
+                Math.abs(cents)*num(p.percent)/100;
+
+            return {
+                i,
+                name:p.name,
+                percent:num(p.percent),
+                cents:Math.floor(exact),
+                fraction:exact-Math.floor(exact)
+            };
+        });
+
+        let rest = Math.abs(cents) -
+            alloc.reduce((n,a)=>n+a.cents,0);
+
+        const ranked = [...alloc].sort((a,b)=>
+            b.fraction-a.fraction || a.i-b.i
+        );
+
+        for (let i=0;i<rest;i++) {
+
+            ranked[i%ranked.length].cents++;
+        }
+
+        const shares = alloc.map(a=>({
+            name:a.name,
+            percent:a.percent,
+            amount:sign*a.cents/100
+        }));
+
+        const sum = list => round(
+            list.reduce((n,a)=>n+a.amount,0)
+        );
+
+        const totalAssets = round(
+            sum(assets)+sum(receivables)
+        );
+
+        const totalPayables = sum(payables);
+
+        const totalEquity = round(
+            sum(capital)+accumulated
+        );
+
+        const totalLE = round(
+            totalPayables+totalEquity
+        );
+
+        return {
+            assets,
+            receivables,
+            payables,
+            capital,
+            unclassified,
+            shares,
+            mineNet,
+            remaining,
+            accumulated,
+            totalAssets,
+            totalPayables,
+            totalEquity,
+            totalLE,
+
+            difference:round(totalAssets-totalLE),
+
+            unverifiedCash:
+                !!getAccount("cash")?.openingUnverified
+        };
+    }
+
+    pages["balance-sheet"] = function() {
+
+        content("MONTHLY BALANCE SHEET", `
+
+            <div class="form-grid">
+
+                <div>
+                    <label>Profit Period From</label>
+
+                    <input id="mb-from" type="date"
+                        value="${today().slice(0,7)}-01">
+                </div>
+
+                <div>
+                    <label>Closing Date</label>
+
+                    <input id="mb-to" type="date"
+                        value="${today()}">
+                </div>
+
+            </div>
+
+            <div class="actions">
+
+                <button class="save" id="mb-view">
+                    View Balance Sheet
+                </button>
+
+                <button id="mb-print">
+                    PDF / Print
+                </button>
+
+                <button id="mb-export">
+                    Excel Export
+                </button>
+
+            </div>
+
+            <div id="report-result"></div>
+
+        `);
+
+        let raw = [];
+
+        const dateText = d =>
+            d ? d.split("-").reverse().join("-") : "";
+
+        const moneyCell = a =>
+            `<td>${balance(a)}</td>`;
+
+        const line = (name,amount) => `
+
+            <tr>
+                <td>${esc(name)}</td>
+                ${moneyCell(amount)}
+            </tr>
+
+        `;
+
+        const boldLine = (name,amount) => `
+
+            <tr class="mb-total">
+                <td>${esc(name)}</td>
+                ${moneyCell(amount)}
+            </tr>
+
+        `;
+
+        const sum = list => round(
+            list.reduce((n,a)=>n+a.amount,0)
+        );
+
+        const section = (title,rows) => `
+
+            <div class="mb-section">
+
+                <h3>${esc(title)}</h3>
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>NAME / DETAILS</th>
+                            <th>AMOUNT (RS.)</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>${rows}</tbody>
+
+                </table>
+
+            </div>
+
+        `;
+
+        function generate() {
+
+            const from = $("mb-from").value;
+
+            const to = $("mb-to").value;
+
+            if (!from || !to || from>to) {
+                alert("Select valid dates");
+                return false;
+            }
+
+            let p;
+
+            try {
+                p = monthlyStatement(from,to);
+            } catch(e) {
+                showReport(
+                    '<p class="negative">'+
+                    esc(e.message)+'</p>'
+                );
+                return false;
+            }
+
+            const verified =
+                Math.abs(p.difference)<.005 &&
+                !p.unclassified.length &&
+                !p.unverifiedCash;
+
+            const equityRows =
+
+                p.capital.map(a=>
+                    line(a.name,a.amount)
+                ).join("") +
+
+                p.shares.map(a=>
+                    line(
+                        a.name+" ("+a.percent+"%)",
+                        a.amount
+                    )
+                ).join("") +
+
+                boldLine(
+                    "TOTAL PROPOSED PROFIT SHARE",
+                    p.mineNet
+                ) +
+
+                (
+                    p.remaining
+                        ? line(
+                            "Prior / other retained results",
+                            p.remaining
+                          )
+                        : ""
+                ) +
+
+                boldLine(
+                    "TOTAL EQUITY & CAPITAL",
+                    p.totalEquity
+                );
+
+            raw = [
+
+                ["Profit Period From",dateText(from)],
+                ["Closing Date",dateText(to)],
+                ["EQUITY & PARTNERS",""],
+
+                ...p.capital.map(a=>[a.name,a.amount]),
+
+                ...p.shares.map(a=>[
+                    a.name+" ("+a.percent+"%)",
+                    a.amount
+                ]),
+
+                ["Total proposed profit share",p.mineNet],
+                ["Prior / other retained results",p.remaining],
+                ["Total equity",p.totalEquity],
+
+                ["MARKET CREDITORS / PAYABLES",""],
+
+                ...p.payables.map(a=>[a.name,a.amount]),
+
+                ["Total payables",p.totalPayables],
+                ["TOTAL LIABILITIES & EQUITY",p.totalLE],
+
+                ["CURRENT ASSETS",""],
+
+                ...p.assets.map(a=>[a.name,a.amount]),
+
+                ["Total current assets",sum(p.assets)],
+
+                ["COAL RECEIVABLES / UDHAR",""],
+
+                ...p.receivables.map(a=>[a.name,a.amount]),
+
+                ["Total receivables",sum(p.receivables)],
+                ["TOTAL ASSETS",p.totalAssets],
+
+                ["BALANCE CHECK",p.difference],
+
+                ["UNCLASSIFIED ACCOUNTS",""],
+
+                ...p.unclassified.map(a=>[a.name,a.amount]),
+
+                ["Status",verified?"Matched":"Needs review"],
+
+                [
+                    "Cash opening",
+                    p.unverifiedCash?"Unverified":"As recorded"
+                ]
+            ];
+
+            showReport(`
+
+                <style>
+
+                    .mb-sheet {
+                        max-width:1180px;
+                        margin:12px auto;
+                        padding:14px;
+                        background:#fff;
+                        border:1px solid #c9d2dc;
+                        color:#14243b;
+                        box-sizing:border-box;
+                    }
+
+                    .mb-title {
+                        background:#315f8a;
+                        color:#fff!important;
+                        padding:10px;
+                        text-align:center;
+                        font-size:18px;
+                        font-weight:700;
+                    }
+
+                    .mb-period {
+                        text-align:center;
+                        font-weight:600;
+                        margin:8px 0 14px;
+                        font-size:13px;
+                    }
+
+                    .mb-columns {
+                        display:grid;
+                        grid-template-columns:repeat(2,minmax(0,1fr));
+                        gap:14px;
+                    }
+
+                    .mb-side-title {
+                        background:#315f8a;
+                        color:#fff!important;
+                        text-align:center;
+                        padding:8px;
+                        font-size:14px;
+                        font-weight:700;
+                    }
+
+                    .mb-section h3 {
+                        margin:9px 0 0;
+                        background:#4079ad!important;
+                        color:#fff!important;
+                        padding:6px;
+                        font-size:12px;
+                        text-align:center;
+                    }
+
+                    .mb-sheet table {
+                        width:100%;
+                        min-width:0!important;
+                        border-collapse:collapse;
+                    }
+
+                    .mb-sheet td,
+                    .mb-sheet th {
+                        font-size:12px;
+                        padding:5px 6px;
+                        border:1px solid #c4cfdb;
+                        text-align:left;
+                    }
+
+                    .mb-sheet td:last-child,
+                    .mb-sheet th:last-child {
+                        text-align:right;
+                        white-space:nowrap;
+                    }
+
+                    .mb-sheet th,
+                    .mb-total td {
+                        background:#e5eff8!important;
+                        color:#193b60;
+                        font-weight:700;
+                    }
+
+                    .mb-grand {
+                        background:#315f8a;
+                        color:#fff!important;
+                        padding:9px;
+                        display:flex;
+                        justify-content:space-between;
+                        gap:8px;
+                        font-size:13px;
+                        font-weight:700;
+                        margin-top:9px;
+                    }
+
+                    .mb-check {
+                        border:1px solid #c4cfdb;
+                        margin-top:14px;
+                        padding:10px;
+                        font-size:13px;
+                    }
+
+                    .mb-note {
+                        font-size:11px;
+                        margin:10px 0;
+                        color:#53657b;
+                    }
+
+                    .mb-sign {
+                        display:grid;
+                        grid-template-columns:repeat(3,1fr);
+                        gap:16px;
+                        font-size:11px;
+                        text-align:center;
+                        margin:25px 0 0;
+                    }
+
+                    .mb-sign div {
+                        border-top:1px solid #315f8a;
+                        padding:5px;
+                    }
+
+                    @media(max-width:750px) {
+
+                        .mb-columns {
+                            grid-template-columns:1fr;
+                        }
+
+                        .mb-sheet {
+                            padding:8px;
+                        }
+                    }
+
+                    @media print {
+
+                        .mb-sheet {
+                            max-width:none;
+                            width:100%;
+                            margin:0;
+                            padding:0;
+                            border:none;
+                        }
+
+                        .mb-columns {
+                            grid-template-columns:
+                                repeat(2,minmax(0,1fr));
+                        }
+
+                        .mb-sheet,
+                        .mb-sheet * {
+                            print-color-adjust:exact;
+                            -webkit-print-color-adjust:exact;
+                        }
+
+                        .mb-sheet tr {
+                            break-inside:avoid;
+                        }
+
+                        .mb-sheet thead {
+                            display:table-header-group;
+                        }
+                    }
+
+                </style>
+
+                <div class="mb-sheet">
+
+                    <div class="mb-title">
+
+                        BALANCE SHEET –
+                        MANZOOR KHAN COAL MINE LAKHRA
+
+                    </div>
+
+                    <div class="mb-period">
+
+                        MONTHLY CLOSING |
+
+                        ${esc(dateText(from))}
+
+                        TO
+
+                        ${esc(dateText(to))}
+
+                    </div>
+
+                    <div class="mb-columns">
+
+                        <div>
+
+                            <div class="mb-side-title">
+                                LIABILITIES / EQUITY
+                            </div>
+
+                            ${section(
+                                "EQUITY & PARTNERS",
+                                equityRows
+                            )}
+
+                            ${section(
+                                "MARKET CREDITORS / PAYABLES",
+
+                                p.payables.map(a=>
+                                    line(a.name,a.amount)
+                                ).join("") +
+
+                                boldLine(
+                                    "TOTAL MARKET PAYABLES",
+                                    p.totalPayables
+                                )
+                            )}
+
+                            <div class="mb-grand">
+
+                                <span>
+                                    TOTAL LIABILITIES & EQUITY
+                                </span>
+
+                                <span>
+                                    ${money(p.totalLE)}
+                                </span>
+
+                            </div>
+
+                        </div>
+
+                        <div>
+
+                            <div class="mb-side-title">
+                                ASSETS
+                            </div>
+
+                            ${section(
+                                "CURRENT ASSETS",
+
+                                p.assets.map(a=>
+                                    line(a.name,a.amount)
+                                ).join("") +
+
+                                boldLine(
+                                    "TOTAL CURRENT ASSETS",
+                                    sum(p.assets)
+                                )
+                            )}
+
+                            ${section(
+                                "COAL RECEIVABLES / UDHAR",
+
+                                p.receivables.map(a=>
+                                    line(a.name,a.amount)
+                                ).join("") +
+
+                                boldLine(
+                                    "TOTAL RECEIVABLES",
+                                    sum(p.receivables)
+                                )
+                            )}
+
+                            <div class="mb-grand">
+
+                                <span>TOTAL ASSETS</span>
+
+                                <span>
+                                    ${money(p.totalAssets)}
+                                </span>
+
+                            </div>
+
+                        </div>
+
+                    </div>
+
+                    <div class="mb-check">
+
+                        <strong>BALANCE CHECK:</strong>
+
+                        ${balance(p.difference)} —
+
+                        <strong class="${
+                            verified?"positive":"negative"
+                        }">
+
+                            ${
+                                verified
+                                    ?"MATCHED"
+                                    :"NEEDS REVIEW"
+                            }
+
+                        </strong>
+
+                        ${
+                            p.unverifiedCash
+
+                                ? '<p class="negative">Cash opening is unverified; recorded balance is provisional.</p>'
+
+                                : ""
+                        }
+
+                    </div>
+
+                    ${
+                        p.unclassified.length
+
+                        ? section(
+                            "UNCLASSIFIED ACCOUNTS",
+
+                            p.unclassified.map(a=>
+                                line(a.name,a.amount)
+                            ).join("")
+                          )
+
+                        : ""
+                    }
+
+                    <p class="mb-note">
+
+                        Profit shares are proposed allocations,
+                        included in equity once only.
+
+                        Dasti balances follow their actual sign.
+
+                        Original expense-type counterparty accounts
+                        are shown by balance.
+
+                        Office and site expenses remain profit
+                        and loss accounts.
+
+                        No balancing entry is posted.
+
+                    </p>
+
+                    <div class="mb-sign">
+
+                        <div>Prepared By</div>
+
+                        <div>Mine Site Manager</div>
+
+                        <div>Managing Director</div>
+
+                    </div>
+
+                </div>
+
+            `);
+
+            return true;
+        }
+
+        $("mb-view").onclick = generate;
+
+        $("mb-from").onchange = generate;
+
+        $("mb-to").onchange = generate;
+
+        $("mb-print").onclick = () => {
+
+            if (generate()) {
+                printCurrentReport(true);
+            }
+        };
+
+        $("mb-export").onclick = () => {
+
+            if (generate()) {
+
+                downloadCSV(
+
+                    "Monthly-Balance-Sheet-"+
+                    $("mb-to").value+".csv",
+
+                    ["Description","Amount"],
+
+                    raw
+                );
+            }
+        };
+
+        generate();
+    };
+
+})();
