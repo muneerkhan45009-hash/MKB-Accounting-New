@@ -11149,3 +11149,456 @@ pages["profit-loss"] = function() {
     });
 
 })();
+/* MKB - AUTOMATIC LOCAL BACKUP */
+
+(() => {
+    if(window.mkbAutoBackup)return;
+    window.mkbAutoBackup=true;
+
+    const supported=
+        typeof window.showDirectoryPicker==="function" &&
+        typeof indexedDB!=="undefined";
+
+    const permission={mode:"readwrite"};
+    const settingKey=KEY+"_AUTO_BACKUP_SETTING";
+
+    let folder=null;
+    let busy=false;
+    let timer;
+    let lastRaw=null;
+    let lastDay="";
+    let message="Auto Backup not configured";
+    let connection;
+
+    function say(text){
+        message=text;
+
+        if($("auto-backup-message"))
+            $("auto-backup-message").textContent=text;
+
+        if($("auto-backup-folder"))
+            $("auto-backup-folder").textContent=
+                folder?.name||"Not selected";
+
+        if(folder && $("app-status") &&
+            /^Backup saved|^Backup paused|^Backup failed/.test(text))
+            $("app-status").textContent=text;
+    }
+
+    function connect(){
+        if(!connection){
+            connection=new Promise((resolve,reject)=>{
+
+                const req=indexedDB.open(
+                    "MKB-New-Local-Backup",1
+                );
+
+                req.onupgradeneeded=()=>{
+                    req.result.createObjectStore("settings");
+                };
+
+                req.onsuccess=()=>resolve(req.result);
+                req.onerror=()=>reject(req.error);
+
+            }).catch(e=>{
+                connection=null;
+                throw e;
+            });
+        }
+
+        return connection;
+    }
+
+    async function setting(action,value){
+        const idb=await connect();
+
+        return new Promise((resolve,reject)=>{
+
+            const tx=idb.transaction(
+                "settings",
+                action==="get"?"readonly":"readwrite"
+            );
+
+            const store=tx.objectStore("settings");
+
+            const req=action==="get"
+                ?store.get("folder")
+                :action==="set"
+                    ?store.put(value,"folder")
+                    :store.delete("folder");
+
+            tx.oncomplete=()=>resolve(req.result);
+            tx.onerror=()=>reject(tx.error);
+            tx.onabort=()=>reject(
+                tx.error||Error("Settings not saved")
+            );
+        });
+    }
+
+    async function backup(force=false){
+
+        if(!folder || busy)return;
+
+        busy=true;
+        const target=folder;
+
+        try{
+
+            const run=async()=>{
+
+                if(folder!==target)return;
+
+                const raw=localStorage.getItem(KEY);
+
+                if(!raw){
+                    say("No saved accounting data yet");
+                    return;
+                }
+
+                const day=today();
+
+                if(!force && raw===lastRaw && day===lastDay)
+                    return;
+
+                if(await target.queryPermission(permission)
+                    !=="granted"){
+                    say("Backup paused - Reconnect folder");
+                    return;
+                }
+
+                const data=JSON.parse(raw);
+
+                validateBackup(data);
+
+                const name="MKB-New-Auto-"+day+".json";
+
+                const file=await target.getFileHandle(
+                    name,{create:true}
+                );
+
+                let stream;
+
+                try{
+
+                    stream=await file.createWritable();
+
+                    await stream.write(
+                        JSON.stringify(data,null,2)
+                    );
+
+                    if(folder!==target){
+                        await stream.abort();
+                        return;
+                    }
+
+                    await stream.close();
+
+                }catch(e){
+
+                    if(stream)
+                        try{
+                            await stream.abort();
+                        }catch(_){}
+
+                    throw e;
+                }
+
+                lastRaw=raw;
+                lastDay=day;
+
+                say("Backup saved: "+name);
+            };
+
+            if(navigator.locks?.request)
+                await navigator.locks.request(
+                    KEY+"-auto-backup",run
+                );
+            else await run();
+
+        }catch(e){
+
+            say("Backup failed - "+e.message);
+
+        }finally{
+
+            busy=false;
+        }
+    }
+
+    function scheduleBackup(){
+
+        if(!folder)return;
+
+        clearTimeout(timer);
+
+        timer=setTimeout(()=>backup(),300);
+    }
+
+    function signal(){
+
+        try{
+            localStorage.setItem(
+                settingKey,crypto.randomUUID()
+            );
+        }catch(e){}
+    }
+
+    async function restoreFolder(){
+
+        if(!supported)return;
+
+        try{
+
+            folder=await setting("get")||null;
+
+            lastRaw=null;
+            lastDay="";
+
+            if(folder){
+
+                say("Backup folder: "+folder.name);
+
+                await backup();
+
+            }else{
+
+                say("Auto Backup not configured");
+            }
+
+        }catch(e){
+
+            say("Backup settings unavailable - "+e.message);
+        }
+    }
+
+    function autoBackupPage(){
+
+        content("AUTO BACKUP",`
+
+            <div class="panel">
+
+                <p>
+                    <b>Backup Folder:</b>
+
+                    <span id="auto-backup-folder">
+                        ${esc(folder?.name||"Not selected")}
+                    </span>
+                </p>
+
+                <p id="auto-backup-message">
+                    ${esc(message)}
+                </p>
+
+            </div>
+
+            ${supported?`
+
+                <div class="actions">
+
+                    <button class="save" id="auto-select">
+                        Select Backup Folder
+                    </button>
+
+                    <button id="auto-reconnect">
+                        Reconnect Folder
+                    </button>
+
+                    <button id="auto-now">
+                        Backup Now
+                    </button>
+
+                    <button id="auto-stop">
+                        Turn Off
+                    </button>
+
+                </div>
+
+                <p>
+                    One dated JSON backup per day,
+                    updated after saved entries and
+                    cloud updates while the app is open.
+                </p>
+
+            `:`
+
+                <p>
+                    Auto Backup requires a supported desktop browser.
+                    Use Complete Backup on this device.
+                </p>
+
+            `}
+
+        `);
+
+        if(!supported)return;
+
+        $("auto-select").onclick=async()=>{
+
+            if(busy){
+                alert("Wait for backup to finish.");
+                return;
+            }
+
+            busy=true;
+
+            try{
+
+                const selected=await window.showDirectoryPicker({
+                    mode:"readwrite",
+                    id:"mkb-local-backups"
+                });
+
+                await setting("set",selected);
+
+                folder=selected;
+                lastRaw=null;
+                lastDay="";
+
+                signal();
+
+                say("Backup folder: "+folder.name);
+
+            }catch(e){
+
+                if(e.name!=="AbortError")
+                    say("Backup setup failed - "+e.message);
+
+            }finally{
+
+                busy=false;
+            }
+
+            await backup(true);
+        };
+
+        $("auto-reconnect").onclick=async()=>{
+
+            if(!folder){
+                alert("Select a backup folder first.");
+                return;
+            }
+
+            if(busy){
+                alert("Wait for backup to finish.");
+                return;
+            }
+
+            try{
+
+                const result=await folder.requestPermission(
+                    permission
+                );
+
+                if(result==="granted")
+                    await backup(true);
+                else
+                    say("Backup paused - Folder permission required");
+
+            }catch(e){
+
+                say("Backup paused - "+e.message);
+            }
+        };
+
+        $("auto-now").onclick=()=>{
+
+            if(!folder){
+                alert("Select a backup folder first.");
+                return;
+            }
+
+            backup(true);
+        };
+
+        $("auto-stop").onclick=async()=>{
+
+            if(busy){
+                alert("Wait for backup to finish.");
+                return;
+            }
+
+            if(!folder)return;
+
+            if(!confirm(
+                "Stop automatic local backups? Existing files will be kept."
+            ))return;
+
+            busy=true;
+
+            try{
+
+                await setting("delete");
+
+                folder=null;
+
+                clearTimeout(timer);
+
+                signal();
+
+                say("Auto Backup turned off");
+
+            }catch(e){
+
+                say("Backup settings failed - "+e.message);
+
+            }finally{
+
+                busy=false;
+            }
+        };
+    }
+
+    pages["auto-backup"]=autoBackupPage;
+
+    const fileMenu=Array.from(
+        document.querySelectorAll(".menu")
+    ).find(m=>
+        m.firstElementChild?.textContent.trim()==="File"
+    );
+
+    if(fileMenu?.querySelector(".dropdown"))
+
+        fileMenu.querySelector(".dropdown").insertAdjacentHTML(
+            "beforeend",
+            '<button data-page="auto-backup">Auto Backup</button>'
+        );
+
+    const oldUtilities=pages.utilities;
+
+    pages.utilities=function(){
+
+        if(oldUtilities)oldUtilities();
+
+        $("page-content").insertAdjacentHTML(
+            "afterbegin",
+            '<div class="actions"><button data-page="auto-backup">Auto Backup</button></div>'
+        );
+    };
+
+    if(!supported)return;
+
+    const oldRefresh=refreshDashboard;
+
+    refreshDashboard=function(){
+
+        oldRefresh.apply(this,arguments);
+
+        scheduleBackup();
+    };
+
+    window.addEventListener("storage",e=>{
+
+        if(e.key===KEY)
+            scheduleBackup();
+
+        if(e.key===settingKey)
+            restoreFolder();
+    });
+
+    window.addEventListener("focus",()=>backup());
+
+    setInterval(()=>backup(),5000);
+
+    restoreFolder();
+
+})();
