@@ -11602,3 +11602,527 @@ pages["profit-loss"] = function() {
     restoreFolder();
 
 })();
+/* MKB - REPORT COLORS & MONTHLY EXPENSE REPORTS */
+
+(() => {
+    if(window.mkbMonthlyExpenses)return;
+    window.mkbMonthlyExpenses=true;
+
+    function amountColor(label){
+
+        const t=String(label||"").trim();
+
+        if(/^(?:(?:total|opening)\s+)?banam\b/i.test(t))
+            return "#dc2626";
+
+        if(/^(?:(?:total|opening)\s+)?jama\b/i.test(t))
+            return "#15803d";
+
+        return "";
+    }
+
+    function paintAmount(el,color){
+
+        if(!el || !color)return;
+
+        el.style.setProperty(
+            "color",color,"important"
+        );
+
+        el.querySelectorAll(
+            "input,span,div,strong,b,h2,h3,h4"
+        ).forEach(x=>
+            x.style.setProperty(
+                "color",color,"important"
+            )
+        );
+    }
+
+    function paintReports(root){
+
+        if(!root)return;
+
+        root.querySelectorAll("table").forEach(t=>{
+
+            const head=t.tHead?.rows[0] ||
+                Array.from(t.rows).find(r=>
+                    Array.from(r.cells).some(
+                        c=>c.tagName==="TH"
+                    )
+                );
+
+            const columns=[];
+
+            if(head){
+
+                let i=0;
+
+                Array.from(head.cells).forEach(c=>{
+
+                    columns[i]=amountColor(
+                        c.textContent
+                    );
+
+                    i+=c.colSpan||1;
+                });
+            }
+
+            Array.from(t.rows).forEach(row=>{
+
+                if(row===head)return;
+
+                let i=0;
+
+                Array.from(row.cells).forEach(cell=>{
+
+                    const span=cell.colSpan||1;
+
+                    if(cell.tagName==="TD" && span===1)
+                        paintAmount(cell,columns[i]);
+
+                    i+=span;
+                });
+
+                if(row.cells.length===2 &&
+                    row.cells[0].tagName==="TD")
+
+                    paintAmount(
+                        row.cells[1],
+                        amountColor(row.cells[0].textContent)
+                    );
+            });
+        });
+
+        root.querySelectorAll("label,strong").forEach(label=>{
+
+            const color=amountColor(label.textContent);
+            const value=label.nextElementSibling;
+
+            if(color && value &&
+                value.matches("input,h2,h3,h4,span"))
+
+                paintAmount(value,color);
+        });
+
+        root.querySelectorAll(".cash-out,#a-debit")
+            .forEach(x=>paintAmount(x,"#dc2626"));
+
+        root.querySelectorAll(".cash-in,#a-credit")
+            .forEach(x=>paintAmount(x,"#15803d"));
+    }
+
+    const oldReport=showReport;
+
+    showReport=function(html){
+
+        oldReport(html);
+
+        paintReports($("report-result"));
+        paintReports($("print-area"));
+    };
+
+    const observer=new MutationObserver(()=>{
+
+        paintReports($("page-content"));
+    });
+
+    if($("page-content"))
+
+        observer.observe($("page-content"),{
+            childList:true,
+            subtree:true
+        });
+
+    paintReports($("page-content"));
+
+
+    /* MONTHLY OFFICE & SITE EXPENSES */
+
+    const types={
+
+        office:{
+            id:"sql-account-7",
+            name:"OFFICE KHARCHA"
+        },
+
+        site:{
+            id:"sql-account-8",
+            name:"SITE KHARCHA"
+        }
+    };
+
+    function expenseAccount(kind){
+
+        const t=types[kind];
+
+        return db.accounts.find(a=>
+            a.id===t.id && a.type==="Expense"
+        ) || db.accounts.find(a=>
+            a.type==="Expense" &&
+            a.name.trim().toUpperCase()===t.name
+        );
+    }
+
+    function expenseKind(a){
+
+        return a && Object.keys(types).find(k=>
+            expenseAccount(k)?.id===a.id
+        );
+    }
+
+    function monthData(account,month){
+
+        if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+            throw Error("Select a valid month");
+
+        const [year,m]=month.split("-").map(Number);
+
+        const last=new Date(
+            Date.UTC(year,m,0)
+        ).getUTCDate();
+
+        const from=month+"-01";
+
+        const to=month+"-"+
+            String(last).padStart(2,"0");
+
+        let debit=0;
+        let credit=0;
+        let running=0;
+
+        const rows=[];
+
+        for(const p of postings()){
+
+            if(p.account!==account.id ||
+                p.date<from ||
+                p.date>to ||
+                (!p.debit && !p.credit))
+
+                continue;
+
+            debit=round(debit+p.debit);
+
+            credit=round(credit+p.credit);
+
+            running=round(
+                running+p.debit-p.credit
+            );
+
+            rows.push({
+                date:p.date,
+                details:p.details,
+                debit:p.debit,
+                credit:p.credit,
+                balance:running
+            });
+        }
+
+        return {
+            from,to,rows,debit,credit,
+            balance:running
+        };
+    }
+
+    const dateText=d=>
+        d.split("-").reverse().join("/");
+
+
+    function expenseReport(
+        kind,
+        selectedMonth=today().slice(0,7)
+    ){
+
+        const title=types[kind].name+
+            " MONTHLY REPORT";
+
+        content(title,`
+
+            <div class="form-grid">
+
+                <div>
+
+                    <label>Select Month</label>
+
+                    <input type="month"
+                        id="expense-month"
+                        value="${esc(selectedMonth)}">
+
+                </div>
+
+            </div>
+
+            <div class="actions">
+
+                <button class="save" id="expense-view">
+                    View
+                </button>
+
+                <button id="expense-print">
+                    PDF / Print
+                </button>
+
+                <button id="expense-export">
+                    Excel Export
+                </button>
+
+                <button data-page="reports">
+                    Reports
+                </button>
+
+            </div>
+
+            <div id="report-result"></div>
+
+        `);
+
+        const headers=[
+            "Date",
+            "Details",
+            "Banam",
+            "Jama",
+            "Balance"
+        ];
+
+        let exportRows=[];
+
+        function generate(){
+
+            try{
+
+                const account=expenseAccount(kind);
+
+                if(!account)
+                    throw Error("Expense account not found");
+
+                const month=$("expense-month").value;
+
+                const d=monthData(account,month);
+
+                exportRows=[
+
+                    [
+                        dateText(d.from),
+                        "Month Opening",
+                        0,0,0
+                    ],
+
+                    ...d.rows.map(r=>[
+                        dateText(r.date),
+                        r.details,
+                        r.debit,
+                        r.credit,
+                        r.balance
+                    ]),
+
+                    [
+                        "TOTAL","",
+                        d.debit,
+                        d.credit,
+                        d.balance
+                    ]
+                ];
+
+                const rows=[
+
+                    [
+                        dateText(d.from),
+                        "Month Opening",
+                        "0","0",
+                        balance(0)
+                    ],
+
+                    ...d.rows.map(r=>[
+
+                        esc(dateText(r.date)),
+
+                        esc(r.details),
+
+                        money(r.debit),
+
+                        money(r.credit),
+
+                        balance(r.balance)
+                    ])
+                ];
+
+                showReport(`
+
+                    <div style="max-width:900px;margin:10px auto">
+
+                        ${reportHeader(
+                            title,
+                            dateText(d.from)+" TO "+dateText(d.to)
+                        )}
+
+                        ${table(headers,rows,`
+
+                            <tr>
+
+                                <td colspan="2">
+                                    TOTAL
+                                </td>
+
+                                <td>${money(d.debit)}</td>
+
+                                <td>${money(d.credit)}</td>
+
+                                <td>${balance(d.balance)}</td>
+
+                            </tr>
+
+                        `)}
+
+                        <p style="text-align:right;font-weight:bold">
+
+                            Monthly Net Expense:
+
+                            ${balance(d.balance)}
+
+                        </p>
+
+                    </div>
+
+                `);
+
+                return true;
+
+            }catch(e){
+
+                showReport(
+                    '<p class="negative">'+
+                    esc(e.message)+'</p>'
+                );
+
+                return false;
+            }
+        }
+
+        $("expense-month").onchange=generate;
+
+        $("expense-view").onclick=generate;
+
+        $("expense-print").onclick=()=>{
+
+            if(generate())
+                printCurrentReport();
+        };
+
+        $("expense-export").onclick=()=>{
+
+            if(generate())
+
+                downloadCSV(
+                    kind+"-kharcha-"+
+                    $("expense-month").value+".csv",
+                    headers,
+                    exportRows
+                );
+        };
+
+        generate();
+    }
+
+
+    pages["office-monthly"]=()=>
+        expenseReport("office");
+
+    pages["site-monthly"]=()=>
+        expenseReport("site");
+
+
+    /* ACCOUNT LEDGER MONTHLY VIEW */
+
+    const oldLedger=ledgerPage;
+
+    ledgerPage=function(id=""){
+
+        const kind=expenseKind(getAccount(id));
+
+        if(kind){
+
+            expenseReport(kind);
+
+            return;
+        }
+
+        oldLedger(id);
+
+        const button=$("generate-ledger");
+
+        if(!button)return;
+
+        const generate=button.onclick;
+
+        button.onclick=function(e){
+
+            const name=$("ledger-account")
+                .value.trim().toLowerCase();
+
+            const a=db.accounts.find(x=>
+                x.name.trim().toLowerCase()===name
+            );
+
+            const kind=expenseKind(a);
+
+            if(kind){
+
+                const month=(
+
+                    $("ledger-from").value ||
+
+                    $("ledger-to").value ||
+
+                    today()
+
+                ).slice(0,7);
+
+                expenseReport(kind,month);
+
+                return;
+            }
+
+            return generate.call(this,e);
+        };
+    };
+
+    pages.ledger=()=>ledgerPage();
+
+
+    /* DESKTOP & MOBILE REPORT MENU */
+
+    const buttons=
+
+        '<button data-page="office-monthly">Office Kharcha</button>'+
+
+        '<button data-page="site-monthly">Site Kharcha</button>';
+
+    const menu=Array.from(
+        document.querySelectorAll(".menu")
+    ).find(m=>
+        m.firstElementChild?.textContent.trim()==="Reports"
+    );
+
+    if(menu?.querySelector(".dropdown"))
+
+        menu.querySelector(".dropdown").insertAdjacentHTML(
+            "beforeend",buttons
+        );
+
+    const oldReports=pages.reports;
+
+    pages.reports=function(){
+
+        oldReports();
+
+        $("page-content").insertAdjacentHTML(
+
+            "beforeend",
+
+            '<div class="form-grid" style="margin-top:12px">'+
+
+            buttons+'</div>'
+        );
+    };
+
+})();
