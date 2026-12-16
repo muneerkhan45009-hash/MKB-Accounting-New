@@ -802,3 +802,33 @@ dialog::backdrop {
     }
 
 }
+/* PROFIT REPORT COLOR FIX */
+
+.mp-sheet .mp-title {
+    background:#315f8a !important;
+    color:#ffffff !important;
+}
+
+.mp-sheet .mp-section h3 {
+    background:#4079ad !important;
+    color:#ffffff !important;
+}
+
+.mp-sheet .mp-gross {
+    background:#315f8a !important;
+    color:#ffffff !important;
+}
+
+.mp-sheet th {
+    background:#e5eff8 !important;
+    color:#193b60 !important;
+}
+
+.mp-sheet .mp-total td {
+    background:#e5eff8 !important;
+}
+
+.mp-sheet .mp-net {
+    background:#e1f3e7 !important;
+    border-color:#31834d !important;
+}
