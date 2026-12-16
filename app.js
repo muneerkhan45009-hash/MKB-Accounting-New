@@ -11009,3 +11009,143 @@ pages["profit-loss"] = function() {
     initialize().catch(()=>{});
 
 })();
+/* MKB - SAFE ACCOUNT DELETE */
+
+(() => {
+    if(window.mkbSafeAccountDelete)return;
+    window.mkbSafeAccountDelete=true;
+
+    function deleteReason(a){
+        if(!a)return "Account not found.";
+
+        if(initialData().accounts.some(x=>x.id===a.id) ||
+            a.legacyId!=null ||
+            String(a.id).startsWith("sql-account-") ||
+            ["OFFICE KHARCHA","SITE KHARCHA"].includes(
+                a.name.trim().toUpperCase()
+            ))
+            return "This is a protected system or historical account.";
+
+        if(Number(a.opening)!==0)
+            return "Account has an opening balance.";
+
+        if(db.sales.some(s=>s.customer===a.id) ||
+            db.cash.some(b=>b.fund===a.id ||
+                (b.rows||[]).some(r=>r.account===a.id)))
+            return "Account has existing entries.";
+
+        return "";
+    }
+
+    function deleteAccount(id){
+        const a=getAccount(id);
+        const reason=deleteReason(a);
+
+        if(reason){
+            alert(reason);
+            return;
+        }
+
+        if(!confirm(
+            "Permanently delete account: "+a.name+"?"
+        ))return;
+
+        const saved=changeData(
+            "Account Deleted: "+a.name,
+            ()=>{
+                const reason=deleteReason(getAccount(id));
+
+                if(reason)throw Error(reason);
+
+                const accounts=db.accounts.filter(
+                    x=>x.id!==id
+                );
+
+                validateBackup({...db,accounts});
+
+                db.accounts=accounts;
+            }
+        );
+
+        if(saved){
+            alert("Account deleted successfully.");
+            openPage("accounts");
+        }
+    }
+
+    function deleteButton(id){
+        return '<button type="button" class="btn delete" '+
+            'style="margin-left:6px" data-delete-account="'+
+            esc(id)+'">Delete</button>';
+    }
+
+    const originalList=accountsPage;
+
+    accountsPage=function(){
+        originalList();
+
+        function addButtons(){
+            document.querySelectorAll(
+                "#account-table [data-edit-account]"
+            ).forEach(edit=>{
+                const id=edit.dataset.editAccount;
+
+                if(!edit.parentElement.querySelector(
+                    "[data-delete-account]"
+                ))
+                    edit.insertAdjacentHTML(
+                        "afterend",deleteButton(id)
+                    );
+            });
+        }
+
+        const search=$("account-search");
+        const filter=$("account-filter");
+
+        const oldSearch=search.oninput;
+        const oldFilter=filter.onchange;
+
+        search.oninput=function(e){
+            oldSearch.call(this,e);
+            addButtons();
+        };
+
+        filter.onchange=function(e){
+            oldFilter.call(this,e);
+            addButtons();
+        };
+
+        addButtons();
+    };
+
+    pages.accounts=accountsPage;
+
+    const originalForm=accountForm;
+
+    accountForm=function(id=""){
+        originalForm(id);
+
+        if(id && $("account-form")){
+            const actions=$("account-form")
+                .querySelector(".actions");
+
+            if(actions)
+                actions.insertAdjacentHTML(
+                    "beforeend",deleteButton(id)
+                );
+        }
+    };
+
+    document.addEventListener("click",e=>{
+        const button=e.target.closest(
+            "[data-delete-account]"
+        );
+
+        if(!button)return;
+
+        e.preventDefault();
+
+        deleteAccount(button.dataset.deleteAccount);
+    });
+
+})();
