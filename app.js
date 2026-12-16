@@ -9024,3 +9024,539 @@ refreshDashboard();
     });
 
 })();
+/* MKB - MONTHLY COAL MINE INCOME STATEMENT */
+
+(() => {
+
+    function mineProfit(from,to) {
+
+        const accounts = db.accounts;
+
+        const findCost = (legacyId,name) =>
+            accounts.find(a =>
+                a.id===legacyId &&
+                a.type==="Expense"
+            ) ||
+            accounts.find(a =>
+                a.type==="Expense" &&
+                a.name.trim().toUpperCase()===name
+            );
+
+        const office = findCost(
+            "sql-account-7","OFFICE KHARCHA"
+        );
+
+        const site = findCost(
+            "sql-account-8","SITE KHARCHA"
+        );
+
+        if (!office || !site || office.id===site.id) {
+            throw Error(
+                "OFFICE KHARCHA or SITE KHARCHA expense account missing."
+            );
+        }
+
+        const inPeriod = x =>
+            (!from || x.date>=from) &&
+            (!to || x.date<=to);
+
+        const sales = db.sales.filter(inPeriod);
+
+        const totals = {
+            ton:0,
+            revenue:0,
+            royalty:0,
+            fbr:0,
+            baloch:0,
+            jamadari:0
+        };
+
+        for (const s of sales) {
+
+            const c = saleCalc(s);
+
+            totals.ton += c.ton;
+
+            totals.revenue += c.gross;
+
+            for (const k of Object.keys(taxNames)) {
+                totals[k] += num(c.taxes[k]);
+            }
+        }
+
+        for (const k of Object.keys(totals)) {
+            totals[k] = round(totals[k]);
+        }
+
+        const tax = round(
+            totals.royalty +
+            totals.fbr +
+            totals.baloch +
+            totals.jamadari
+        );
+
+        const gross = round(
+            totals.revenue-tax
+        );
+
+        const entries = postings().filter(inPeriod);
+
+        const cost = id => round(
+            entries.filter(p=>p.account===id)
+                .reduce(
+                    (sum,p)=>sum+p.debit-p.credit,0
+                )
+        );
+
+        const officeExpense = cost(office.id);
+
+        const siteExpense = cost(site.id);
+
+        const expenses = round(
+            officeExpense+siteExpense
+        );
+
+        const net = round(gross-expenses);
+
+        return {
+            ...totals,
+            tax,
+            gross,
+            officeExpense,
+            siteExpense,
+            expenses,
+            net
+        };
+    }
+
+    pages["profit-loss"] = function() {
+
+        content("MONTHLY PROFIT REPORT", `
+
+            <div class="form-grid">
+
+                <div>
+                    <label>Date From</label>
+
+                    <input id="mp-from" type="date"
+                        value="${today().slice(0,7)}-01">
+                </div>
+
+                <div>
+                    <label>Date To</label>
+
+                    <input id="mp-to" type="date"
+                        value="${today()}">
+                </div>
+
+            </div>
+
+            <div class="actions">
+
+                <button class="save" id="mp-view">
+                    View Report
+                </button>
+
+                <button id="mp-print">
+                    PDF / Print
+                </button>
+
+                <button id="mp-excel">
+                    Excel Export
+                </button>
+
+            </div>
+
+            <div id="report-result"></div>
+
+        `);
+
+        let exportRows = [];
+
+        const dateText = d =>
+            d ? d.split("-").reverse().join("-") : "";
+
+        const rs = v => "Rs. "+money(v);
+
+        const line = (name,v) => `
+
+            <tr>
+                <td>${esc(name)}</td>
+                <td>${rs(v)}</td>
+            </tr>
+
+        `;
+
+        const totalLine = (name,v) => `
+
+            <tr class="mp-total">
+                <td>${esc(name)}</td>
+                <td>${rs(v)}</td>
+            </tr>
+
+        `;
+
+        const section = (name,rows) => `
+
+            <div class="mp-section">
+
+                <h3>${esc(name)}</h3>
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>DESCRIPTION</th>
+                            <th>AMOUNT (RS.)</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>${rows}</tbody>
+
+                </table>
+
+            </div>
+
+        `;
+
+        function generate() {
+
+            const from = $("mp-from").value;
+
+            const to = $("mp-to").value;
+
+            if (!from || !to || from>to) {
+
+                alert("Select a valid date range");
+
+                return false;
+            }
+
+            let p;
+
+            try {
+
+                p = mineProfit(from,to);
+
+            } catch(e) {
+
+                showReport(
+                    '<p class="negative">'+
+                    esc(e.message)+'</p>'
+                );
+
+                return false;
+            }
+
+            exportRows = [
+                ["Date From",dateText(from)],
+                ["Date To",dateText(to)],
+                ["TOTAL COAL SALES",""],
+                ["Total Coal Tons Sold",p.ton],
+                ["Total Sales Revenue",p.revenue],
+                ["TAXES & GOVERNMENT DEDUCTIONS",""],
+                ["Royalty Tax",p.royalty],
+                ["F.B.R Tax",p.fbr],
+                ["Baloch Tax",p.baloch],
+                ["Jamadari Deduction",p.jamadari],
+                ["Total Taxes & Deductions",p.tax],
+                ["Gross Profit",p.gross],
+                ["OPERATIONAL & MINE SITE EXPENSES",""],
+                ["Hyderabad Head Office Expenses",p.officeExpense],
+                ["Lakhra Mine Site Operational Expenses",p.siteExpense],
+                ["Total Operational Expenses",p.expenses],
+                ["Net Profit / Loss",p.net]
+            ];
+
+            showReport(`
+
+                <style>
+
+                    .mp-sheet {
+                        max-width:840px;
+                        margin:12px auto;
+                        padding:20px;
+                        border:1px solid #c9d2dc;
+                        background:white;
+                        color:#14243b;
+                        box-sizing:border-box;
+                    }
+
+                    .mp-title {
+                        background:#14243b;
+                        color:white;
+                        text-align:center;
+                        padding:12px;
+                        font-size:20px;
+                        font-weight:700;
+                    }
+
+                    .mp-sub {
+                        text-align:center;
+                        font-weight:700;
+                        font-size:16px;
+                        margin:8px 0;
+                    }
+
+                    .mp-period {
+                        display:flex;
+                        justify-content:space-between;
+                        gap:12px;
+                        font-size:13px;
+                        font-weight:600;
+                        margin:10px 0 16px;
+                    }
+
+                    .mp-section {
+                        margin:0 0 16px;
+                        break-inside:avoid;
+                    }
+
+                    .mp-section h3 {
+                        background:#193b60;
+                        color:#fff;
+                        text-align:center;
+                        padding:7px;
+                        margin:0;
+                        font-size:14px;
+                    }
+
+                    .mp-sheet table {
+                        width:100%;
+                        border-collapse:collapse;
+                        min-width:0!important;
+                    }
+
+                    .mp-sheet th,
+                    .mp-sheet td {
+                        border-bottom:1px solid #b9c5d2;
+                        padding:5px 9px;
+                        font-size:13px;
+                        text-align:left;
+                    }
+
+                    .mp-sheet th {
+                        background:#e5ebf3;
+                        color:#14243b;
+                        font-size:11px;
+                    }
+
+                    .mp-sheet td:last-child,
+                    .mp-sheet th:last-child {
+                        text-align:right;
+                        white-space:nowrap;
+                    }
+
+                    .mp-total td {
+                        background:#e5ebf3;
+                        font-weight:700;
+                    }
+
+                    .mp-gross,
+                    .mp-net {
+                        display:flex;
+                        justify-content:space-between;
+                        gap:10px;
+                        padding:12px 10px;
+                        font-weight:700;
+                        margin:0 0 16px;
+                    }
+
+                    .mp-gross {
+                        background:#193b60;
+                        color:white;
+                    }
+
+                    .mp-net {
+                        background:#e3f2e8;
+                        border-top:2px solid #193b60;
+                        border-bottom:2px solid #193b60;
+                    }
+
+                    .mp-sign {
+                        display:grid;
+                        grid-template-columns:repeat(3,1fr);
+                        gap:12px;
+                        text-align:center;
+                        margin:32px 0 0;
+                        font-size:11px;
+                    }
+
+                    .mp-sign div {
+                        border-top:1px solid #193b60;
+                        padding-top:5px;
+                    }
+
+                    @media(max-width:600px) {
+
+                        .mp-sheet {
+                            padding:10px;
+                        }
+
+                        .mp-title {
+                            font-size:16px;
+                        }
+
+                        .mp-section h3 {
+                            font-size:12px;
+                        }
+
+                        .mp-sheet td {
+                            font-size:12px;
+                            padding:5px 6px;
+                        }
+                    }
+
+                    @media print {
+
+                        .mp-sheet {
+                            max-width:none;
+                            width:100%;
+                            margin:0;
+                            padding:0;
+                            border:none;
+                        }
+
+                        .mp-sheet table {
+                            font-size:10pt!important;
+                        }
+
+                        .mp-sheet,
+                        .mp-sheet * {
+                            print-color-adjust:exact;
+                            -webkit-print-color-adjust:exact;
+                        }
+
+                        .mp-section,
+                        .mp-gross,
+                        .mp-net,
+                        .mp-sign {
+                            break-inside:avoid;
+                        }
+                    }
+
+                </style>
+
+                <div class="mp-sheet">
+
+                    <div class="mp-title">
+                        MANZOOR KHAN COAL MINE LAKHRA
+                    </div>
+
+                    <div class="mp-sub">
+                        INCOME STATEMENT (PROFIT &amp; LOSS)
+                    </div>
+
+                    <div class="mp-period">
+
+                        <span>From: ${esc(dateText(from))}</span>
+
+                        <span>To: ${esc(dateText(to))}</span>
+
+                    </div>
+
+                    ${section(
+                        "TOTAL COAL SALES",
+
+                        '<tr><td>TOTAL COAL TONS SOLD</td><td>'+
+                        p.ton+'</td></tr>'+
+
+                        line("TOTAL SALES REVENUE (PKR)",p.revenue)
+                    )}
+
+                    ${section(
+                        "TAXES & GOVERNMENT DEDUCTIONS",
+
+                        line("Royalty Tax",p.royalty)+
+                        line("F.B.R Tax",p.fbr)+
+                        line("Baloch Tax",p.baloch)+
+                        line("Jamadari Deduction",p.jamadari)+
+
+                        totalLine(
+                            "TOTAL TAXES & DEDUCTIONS",p.tax
+                        )
+                    )}
+
+                    <div class="mp-gross">
+
+                        <span>GROSS PROFIT</span>
+
+                        <span>${rs(p.gross)}</span>
+
+                    </div>
+
+                    ${section(
+                        "OPERATIONAL & MINE SITE EXPENSES",
+
+                        line(
+                            "Hyderabad Head Office Expenses",
+                            p.officeExpense
+                        )+
+
+                        line(
+                            "Lakhra Mine Site Operational Expenses",
+                            p.siteExpense
+                        )+
+
+                        totalLine(
+                            "TOTAL OPERATIONAL EXPENSES",
+                            p.expenses
+                        )
+                    )}
+
+                    <div class="mp-net">
+
+                        <span>
+                            ${p.net>=0?"NET PROFIT":"NET LOSS"}
+                        </span>
+
+                        <span>${balance(p.net)}</span>
+
+                    </div>
+
+                    <div class="mp-sign">
+
+                        <div>Prepared By</div>
+
+                        <div>Mine Site Manager</div>
+
+                        <div>Managing Director</div>
+
+                    </div>
+
+                </div>
+
+            `);
+
+            return true;
+        }
+
+        $("mp-view").onclick = generate;
+
+        $("mp-from").onchange = generate;
+
+        $("mp-to").onchange = generate;
+
+        $("mp-print").onclick = () => {
+
+            if (generate()) {
+                printCurrentReport(false);
+            }
+        };
+
+        $("mp-excel").onclick = () => {
+
+            if (generate()) {
+
+                downloadCSV(
+                    "Mine-Profit-"+today()+".csv",
+                    ["Description","Amount"],
+                    exportRows
+                );
+            }
+        };
+
+        generate();
+    };
+
+})();
