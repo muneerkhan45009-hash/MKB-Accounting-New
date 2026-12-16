@@ -16,7 +16,30 @@
     <div class="brand">
         <img src="logo.png" alt="MKB Logo">
         <div>
-            <h1>MANZOOR KHAN AND BROTHER'S</h1>
+            <h1>MANZOOR KHAN AND BROTHER'<link rel="manifest" href="./manifest.json">
+
+<meta name="theme-color" content="#193b60">
+
+<link rel="apple-touch-icon" href="./icon-192.png">
+
+<script>
+window.addEventListener("load", () => {
+
+    if ("serviceWorker" in navigator) {
+
+        navigator.serviceWorker
+            .register("./sw.js")
+            .catch(error => {
+
+                console.log("Offline setup failed", error);
+
+            });
+    }
+
+});
+</script>
+
+</head>S</h1>
             <span>MKB ACCOUNTING</span>
         </div>
     </div>
