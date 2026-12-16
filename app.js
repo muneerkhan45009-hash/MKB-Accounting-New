@@ -9129,7 +9129,54 @@ refreshDashboard();
         };
     }
 
-    pages["profit-loss"] = function() {
+   profitCalculation = function(from="",to="") {
+
+    const p = mineProfit(from,to);
+
+    return {
+        income:[
+            {
+                name:"Gross Profit",
+                amount:p.gross
+            }
+        ],
+
+        expenses:[
+            {
+                name:"Office Kharcha",
+                amount:p.officeExpense
+            },
+            {
+                name:"Site Kharcha",
+                amount:p.siteExpense
+            }
+        ],
+
+        totalIncome:p.gross,
+        totalExpense:p.expenses,
+        netProfit:p.net
+    };
+};
+
+const previousSharingPage = pages["profit-sharing"];
+
+pages["profit-sharing"] = function() {
+
+    try {
+        mineProfit("","");
+    } catch(e) {
+        content(
+            "PARTNER PROFIT SHARING",
+            "<p class='negative'>"+
+            esc(e.message)+"</p>"
+        );
+        return;
+    }
+
+    previousSharingPage();
+};
+
+pages["profit-loss"] = function() {
 
         content("MONTHLY PROFIT REPORT", `
 
