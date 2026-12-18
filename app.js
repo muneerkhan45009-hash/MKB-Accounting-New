@@ -12126,3 +12126,309 @@ pages["profit-loss"] = function() {
     };
 
 })();
+/* MKB - CUSTOMER LEDGER WITH TON */
+
+(() => {
+    if(window.mkbCustomerLedgerTon)return;
+    window.mkbCustomerLedgerTon=true;
+
+    const tonText=v=>Number(v).toLocaleString(
+        "en-PK",{maximumFractionDigits:3}
+    );
+
+    const fullDate=d=>
+        d?d.split("-").reverse().join("/"):"";
+
+    function customerLedgerData(account,from,to){
+
+        const entries=postings().filter(
+            p=>p.account===account.id
+        );
+
+        const sales=new Map(
+
+            db.sales.filter(
+                s=>s.customer===account.id
+            ).map(s=>[s.id,s])
+        );
+
+        let opening=num(account.opening);
+
+        for(const p of entries){
+
+            if(from && p.date<from)
+
+                opening+=p.debit-p.credit;
+        }
+
+        opening=round(opening);
+
+        let running=opening;
+        let totalTon=0;
+        let totalDebit=0;
+        let totalCredit=0;
+
+        const rows=[];
+
+        for(const p of entries){
+
+            if(from && p.date<from)continue;
+
+            if(to && p.date>to)continue;
+
+            const s=sales.get(p.source);
+
+            const ton=s && s.date===p.date
+                ?num(saleCalc(s).ton):0;
+
+            totalTon+=ton;
+
+            totalDebit+=p.debit;
+
+            totalCredit+=p.credit;
+
+            running=round(
+                running+p.debit-p.credit
+            );
+
+            rows.push({
+
+                date:p.date,
+
+                ton,
+
+                details:p.details,
+
+                debit:p.debit,
+
+                credit:p.credit,
+
+                balance:running
+            });
+        }
+
+        return {
+
+            opening,
+
+            rows,
+
+            totalTon,
+
+            totalDebit:round(totalDebit),
+
+            totalCredit:round(totalCredit),
+
+            closing:running
+        };
+    }
+
+
+    function generateCustomerLedger(account){
+
+        const from=$("ledger-from").value;
+
+        const to=$("ledger-to").value;
+
+        if(from && to && from>to){
+
+            alert("Check date range");
+
+            return false;
+        }
+
+        const r=customerLedgerData(
+            account,from,to
+        );
+
+        const rows=[
+
+            [
+                "",
+                "0",
+                "Previous Balance",
+
+                '<span class="negative">0</span>',
+
+                '<span class="positive">0</span>',
+
+                balance(r.opening)
+            ],
+
+            ...r.rows.map(p=>[
+
+                esc(fullDate(p.date)),
+
+                '<div class="amount">'+
+                    tonText(p.ton)+'</div>',
+
+                esc(p.details),
+
+                '<div class="amount negative">'+
+                    money(p.debit)+'</div>',
+
+                '<div class="amount positive">'+
+                    money(p.credit)+'</div>',
+
+                '<div class="amount">'+
+                    balance(p.balance)+'</div>'
+            ])
+        ];
+
+
+        showReport(`
+
+            ${reportHeader(
+
+                "ACCOUNT LEDGER",
+
+                (from?fullDate(from):"Beginning")+
+
+                " TO "+
+
+                (to?fullDate(to):"All Dates")
+            )}
+
+            <div class="panel">
+
+                <strong>Account:</strong>
+                ${esc(account.name)}
+
+                <br>
+
+                <strong>City:</strong>
+                ${esc(account.city||"-")}
+
+                <br>
+
+                <strong>Phone:</strong>
+                ${esc(account.phone||"-")}
+
+            </div>
+
+            ${table(
+
+                [
+                    "Date",
+                    "Ton",
+                    "Details",
+                    "Banam",
+                    "Jama",
+                    "Balance"
+                ],
+
+                rows,
+
+                `<tr>
+
+                    <td>
+                        <b>TOTAL</b>
+                    </td>
+
+                    <td class="amount">
+                        <b>${tonText(r.totalTon)}</b>
+                    </td>
+
+                    <td></td>
+
+                    <td class="amount negative">
+                        ${money(r.totalDebit)}
+                    </td>
+
+                    <td class="amount positive">
+                        ${money(r.totalCredit)}
+                    </td>
+
+                    <td class="amount">
+                        ${balance(r.closing)}
+                    </td>
+
+                </tr>`
+            )}
+
+            <div style="text-align:right;margin-top:12px">
+
+                <strong>Total Ton:</strong>
+
+                ${tonText(r.totalTon)}
+
+                &nbsp; | &nbsp;
+
+                <strong>Closing Balance:</strong>
+
+                ${balance(r.closing)}
+
+            </div>
+        `);
+
+        return true;
+    }
+
+
+    function selectedCustomer(){
+
+        const name=$("ledger-account")
+            ?.value.trim().toLowerCase();
+
+        return db.accounts.find(a=>
+
+            a.type==="Customer" &&
+
+            a.name.trim().toLowerCase()===name
+        );
+    }
+
+
+    const previousLedger=ledgerPage;
+
+    ledgerPage=function(id=""){
+
+        previousLedger(id);
+
+        const view=$("generate-ledger");
+
+        const print=$("print-ledger");
+
+        if(!view || !print)return;
+
+        const oldView=view.onclick;
+
+        const oldPrint=print.onclick;
+
+        view.onclick=function(e){
+
+            const customer=selectedCustomer();
+
+            if(customer)
+
+                return generateCustomerLedger(customer);
+
+            return oldView.call(this,e);
+        };
+
+
+        print.onclick=function(e){
+
+            const customer=selectedCustomer();
+
+            if(customer){
+
+                if(generateCustomerLedger(customer))
+
+                    printCurrentReport(false);
+
+                return;
+            }
+
+            return oldPrint.call(this,e);
+        };
+
+
+        if(id && selectedCustomer())
+
+            generateCustomerLedger(selectedCustomer());
+    };
+
+    pages.ledger=()=>ledgerPage();
+
+})();
