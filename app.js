@@ -12976,3 +12976,661 @@ pages["profit-loss"] = function() {
     }
 
 })();
+/* MKB CASH BOOK EDIT & DELETE ROW V2 */
+
+;(() => {
+
+  if(window.mkbCashEdit2)return;
+  window.mkbCashEdit2=true;
+
+  const open=cashForm;
+
+  const find=id=>db.cash.find(b=>b.id===id);
+
+  const fmt=n=>n.toLocaleString(
+    "en-PK",{maximumFractionDigits:2}
+  );
+
+  const date=d=>d.split("-").reverse().join("/");
+
+
+  cashForm=function(id=""){
+
+    const b=find(id);
+
+    if(id && !b)
+      return alert("Reopen Cash Book Records.");
+
+    open(id);
+
+    if(!id && !$("hc-date") && $("cb-records")){
+
+      $("cb-records").insertAdjacentHTML(
+        "beforebegin",
+
+        `<button type="button" id="hc-date">
+            Edit by Date
+        </button>`
+      );
+
+      $("hc-date").onclick=()=>{
+
+        const d=$("cb-date").value;
+
+        if(!d || !db.cash.some(x=>x.date===d))
+          return alert("No records on this date.");
+
+        if([
+          $("cb-remarks"),
+          ...$("cash-rows").querySelectorAll("input")
+        ].some(x=>x.value.trim()) &&
+          !confirm("Discard unsaved entries?"))
+          return;
+
+        openPage("cash-records");
+
+        $("cash-from").value=d;
+        $("cash-to").value=d;
+        $("cash-filter").value="";
+
+        $("cash-to").onchange();
+      };
+    }
+
+    if(!b?.legacyDirect)return;
+
+    if(!$("hc-edit")){
+
+      $("page-content").querySelector(".actions")
+        .insertAdjacentHTML("afterbegin",
+
+          `<button type="button"
+            class="save" id="hc-edit">
+            Edit Entries
+          </button>`
+        );
+
+      $("page-content").querySelectorAll("p")
+        .forEach(p=>{
+          if(/read-only/i.test(p.textContent))
+            p.remove();
+        });
+    }
+
+    if(b.mkbEdits?.length){
+
+      for(const area of [
+        $("report-result"),
+        $("print-area")
+      ]){
+
+        const summary=area.querySelectorAll("table")[1];
+
+        summary?.querySelectorAll(
+          "th,td:first-child"
+        ).forEach(c=>{
+
+          c.textContent=c.textContent.replace(
+            /^\s*Original /,"Corrected "
+          );
+        });
+
+        area.querySelectorAll("p").forEach(p=>{
+
+          if(/^Original (record|journal)/
+            .test(p.textContent.trim()))
+
+            p.textContent=
+              "Corrected journal. Original kept in archive.";
+        });
+      }
+    }
+
+    $("hc-edit").onclick=()=>edit(b);
+  };
+
+
+  function edit(b){
+
+    if(find(b.id)!==b)
+      return alert("Record changed. Reopen it.");
+
+    const snapshot=JSON.stringify(b);
+
+    const removed=new Set();
+
+    const names=new Map(
+      db.accounts.map(a=>[
+        a.name.trim().toLowerCase(),a
+      ])
+    );
+
+    const options=[...db.accounts]
+
+      .sort((a,c)=>a.name.localeCompare(c.name))
+
+      .map(a=>
+        '<option value="'+esc(a.name)+'"></option>'
+      ).join("");
+
+
+    const fields=b.rows.map((r,i)=>[
+
+      i+1,
+
+      `<input id="ha${i}"
+        value="${esc(accountName(r.account))}"
+        list="hc-list"
+        aria-label="Account ${i+1}"
+        autocomplete="off" required>`,
+
+      `<textarea rows="1"
+        id="hd${i}"
+        aria-label="Details ${i+1}">${esc(r.details)}</textarea>`,
+
+      ...["out","in"].map(k=>
+
+        `<input id="h${k}${i}"
+          type="number"
+          min="0"
+          step="0.01"
+          class="cash-${k}"
+          inputmode="decimal"
+          aria-label="${k==="out"?"Banam":"Jama"} ${i+1}"
+          value="${r[k]||""}"
+          placeholder="0">`
+      ),
+
+      `<button type="button"
+        class="btn delete"
+        id="del${i}">
+        Delete Row
+      </button>`
+    ]);
+
+
+    content("EDIT CASH BOOK - "+date(b.date),`
+
+      <style>
+
+        #hc-form .table-wrap{
+          max-height:55vh;
+          overflow:auto;
+        }
+
+        #hc-form table{
+          min-width:780px;
+          width:100%;
+        }
+
+        #hc-form th{
+          position:sticky;
+          top:0;
+          z-index:1;
+        }
+
+        #hc-form td{
+          padding:4px;
+        }
+
+        #hc-form input,
+        #hc-form textarea{
+          width:100%;
+          box-sizing:border-box;
+          font-size:15px;
+          padding:7px;
+        }
+
+        #hc-form input[type=number]{
+          min-width:100px;
+          text-align:right;
+        }
+
+        #hc-form .cash-out{
+          color:#c52323!important;
+        }
+
+        #hc-form .cash-in{
+          color:#15743a!important;
+        }
+
+        #hc-form td button{
+          white-space:nowrap;
+          padding:8px 10px;
+        }
+
+        #hc-form tr.pending td{
+          background:#fff0ee!important;
+        }
+
+        #hc-form tr.pending input,
+        #hc-form tr.pending textarea{
+          opacity:.65;
+          text-decoration:line-through;
+        }
+
+        @media(max-width:720px){
+
+          #hc-form table,
+          #hc-form tbody{
+            display:block;
+            min-width:0!important;
+          }
+
+          #hc-form thead{
+            display:none;
+          }
+
+          #hc-form tr{
+            display:grid;
+            grid-template-columns:1fr 1fr;
+            padding:6px;
+            border-bottom:1px solid #94a3b8;
+          }
+
+          #hc-form td{
+            display:block;
+            min-width:0;
+            border:none;
+            text-align:left;
+          }
+
+          #hc-form td:nth-child(2),
+          #hc-form td:nth-child(3){
+            grid-column:1/-1;
+          }
+
+          #hc-form td:first-child:before{
+            content:"Entry ";
+          }
+
+          #hc-form td:last-child{
+            grid-row:1;
+            grid-column:2;
+            text-align:right;
+          }
+
+          #hc-form td:nth-child(4):before{
+            content:"Banam";
+            color:#c52323;
+          }
+
+          #hc-form td:nth-child(5):before{
+            content:"Jama";
+            color:#15743a;
+          }
+
+          #hc-form input,
+          #hc-form textarea{
+            min-width:0!important;
+            font-size:16px;
+          }
+        }
+
+      </style>
+
+
+      <form id="hc-form">
+
+        <datalist id="hc-list">
+          ${options}
+        </datalist>
+
+        ${table(
+          [
+            "#",
+            "Account Name",
+            "Details",
+            "Banam",
+            "Jama",
+            "Action"
+          ],
+          fields
+        )}
+
+        <p id="hc-sum" aria-live="polite"></p>
+
+        <div class="actions">
+
+          <button type="submit" class="save">
+            Update Cash Book
+          </button>
+
+          <button type="button" id="hc-cancel">
+            Cancel
+          </button>
+
+        </div>
+
+      </form>
+    `);
+
+
+    const form=$("hc-form");
+
+    const amount=id=>Number($(id).value);
+
+
+    function totals(){
+
+      let out=0;
+      let incoming=0;
+
+      b.rows.forEach((r,i)=>{
+
+        if(removed.has(i))return;
+
+        out+=Math.round(
+          amount("hout"+i)*100
+        );
+
+        incoming+=Math.round(
+          amount("hin"+i)*100
+        );
+      });
+
+      const balance=round(
+        b.legacyHeader.previous+
+        (incoming-out)/100
+      );
+
+      $("hc-sum").innerHTML=
+
+        '<b class="negative">Banam '+
+        fmt(out/100)+
+
+        '</b> | <b class="positive">Jama '+
+        fmt(incoming/100)+
+
+        '</b> | Day balance '+
+        fmt(balance)+
+
+        (removed.size
+          ?' | Pending deletion: '+removed.size
+          :'');
+
+      return {
+
+        ...b.legacyHeader,
+
+        banam:out/100,
+
+        jama:incoming/100,
+
+        balance
+      };
+    }
+
+
+    /* DELETE ROW AND UNDO */
+
+    b.rows.forEach((r,i)=>{
+
+      const btn=$("del"+i);
+
+      btn.onclick=()=>{
+
+        const drop=!removed.has(i);
+
+        if(drop && removed.size===b.rows.length-1)
+
+          return alert(
+            "Keep at least one row in this cash book."
+          );
+
+        if(drop)
+          removed.add(i);
+        else
+          removed.delete(i);
+
+        for(const key of [
+          "ha","hd","hout","hin"
+        ])
+
+          $(key+i).disabled=drop;
+
+        btn.closest("tr")
+          .classList.toggle("pending",drop);
+
+        btn.className=drop
+          ?"btn"
+          :"btn delete";
+
+        btn.textContent=drop
+          ?"Undo"
+          :"Delete Row";
+
+        totals();
+      };
+    });
+
+
+    form.oninput=e=>{
+
+      const m=/^h(out|in)([0-9]+)$/
+        .exec(e.target.id);
+
+      if(m && Number(e.target.value)>0)
+
+        $(m[1]==="out"
+          ?"hin"+m[2]
+          :"hout"+m[2]
+        ).value="";
+
+      totals();
+    };
+
+
+    totals();
+
+
+    $("hc-cancel").onclick=()=>cashForm(b.id);
+
+
+    form.onsubmit=e=>{
+
+      e.preventDefault();
+
+      const changes=[];
+      const rows=[];
+      const deletes=[];
+
+
+      for(const [i,r] of b.rows.entries()){
+
+        if(removed.has(i)){
+
+          changes.push({
+
+            row:i+1,
+
+            before:r,
+
+            after:null,
+
+            action:"delete"
+          });
+
+          deletes.push(
+
+            "#"+(i+1)+" "+
+
+            accountName(r.account)+" - "+
+
+            (r.out
+              ?"Banam "+fmt(r.out)
+              :"Jama "+fmt(r.in))
+          );
+
+          continue;
+        }
+
+        const a=names.get(
+          $("ha"+i).value.trim().toLowerCase()
+        );
+
+        const out=amount("hout"+i);
+
+        const incoming=amount("hin"+i);
+
+        if(!a)
+
+          return alert(
+            "Select a valid account in row "+(i+1)
+          );
+
+        if(window.mkbMigration20 && a.id==="cash")
+
+          return alert(
+            "Cash in Hand cannot be used in this imported journal."
+          );
+
+        if(![out,incoming].every(
+          n=>Number.isFinite(n)&&n>=0
+        ) || (out>0)===(incoming>0))
+
+          return alert(
+            "Enter either Banam or Jama in row "+(i+1)
+          );
+
+        const details=$("hd"+i).value;
+
+        const next={
+
+          ...r,
+
+          account:a.id,
+
+          details,
+
+          out,
+
+          in:incoming
+        };
+
+        rows.push(next);
+
+        if(
+          a.id!==r.account ||
+          details!==r.details ||
+          out!==r.out ||
+          incoming!==r.in
+        )
+
+          changes.push({
+
+            row:i+1,
+
+            before:r,
+
+            after:next
+          });
+      }
+
+
+      if(!rows.length)
+        return alert("Keep at least one row.");
+
+      if(!changes.length)
+        return alert("No changes.");
+
+
+      const h=totals();
+
+
+      const log=changes.map(c=>
+
+        (c.after?"Edit #":"Delete #")+c.row
+
+      ).join(", ");
+
+
+      const warning=
+
+        h.balance!==b.legacyHeader.balance
+
+        ?"\nDay balance changed from "+
+
+          fmt(b.legacyHeader.balance)+
+
+          " to "+fmt(h.balance)+
+
+          ". Check both sides."
+
+        :"";
+
+
+      const review=deletes.length
+
+        ?"\nDelete these rows?\n"+
+          deletes.join("\n")
+
+        :"";
+
+
+      if(!confirm(
+
+        "Update "+date(b.date)+"?\n"+
+
+        log+review+"\n"+
+
+        $("hc-sum").textContent+
+
+        warning
+
+      ))return;
+
+
+      const ok=changeData(
+
+        "Cash Book corrected "+b.date+
+        " - "+log,
+
+        ()=>{
+
+          if(JSON.stringify(find(b.id))!==snapshot)
+
+            throw Error(
+              "Record changed. Reopen it."
+            );
+
+          const next={
+
+            ...b,
+
+            rows,
+
+            legacyHeader:h,
+
+            mkbEdits:[
+
+              ...(b.mkbEdits||[]),
+
+              {
+                at:new Date().toISOString(),
+                changes
+              }
+            ]
+          };
+
+          const cash=db.cash.map(x=>
+            x.id===b.id?next:x
+          );
+
+          validateBackup({...db,cash});
+
+          db.cash=cash;
+        }
+      );
+
+
+      if(ok){
+
+        cashForm(b.id);
+
+        alert("Cash Book updated on this device.");
+      }
+    };
+  }
+
+})();
