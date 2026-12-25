@@ -10441,7 +10441,13 @@ pages["profit-loss"] = function() {
     let known=localStorage.getItem(KEY);
     let message="Local Mode";
 
+    function showLocalTotals(){
+        const area=$("cloud-totals");
+        if(area)area.textContent="This device · "+db.sales.length+" sales · "+
+            db.accounts.length+" accounts · "+db.cash.length+" Cash Books";
+    }
     const status=text=>{
+        showLocalTotals();
         message=text;
         if($("sync-status"))
             $("sync-status").textContent=text;
@@ -10574,7 +10580,7 @@ pages["profit-loss"] = function() {
         return text;
     }
 
-    async function writeCloud(expected,text,digest){
+    async function writeCloud(expected,text,digest,review=null){
         validateBackup(JSON.parse(text));
 
         const parts=encode(text);
@@ -10597,6 +10603,10 @@ pages["profit-loss"] = function() {
                     "Cloud changed; sync stopped to protect data"
                 );
 
+            if(review){
+                check(sameRevision(old,review.head),"Cloud changed while merging. Review again.");
+                review.guard();
+            }
             for(let i=0;i<parts.length;i++)
                 tx.set(partRef(i),{
                     rev:h.rev,
@@ -10612,7 +10622,333 @@ pages["profit-loss"] = function() {
             });
         });
 
-        mark(h);
+        if(!review)mark(h);
+        return h;
+    }
+
+    // Only offer a merge when this device already contains every cloud posting.
+    // Never concatenate journals or guess whether a missing sale was deleted.
+    const RECOVERY = KEY + "_SYNC_RECOVERY_V1";
+    const check = (ok, reason) => {
+        if (!ok) throw Error(reason);
+    };
+
+    function canonical(value) {
+        if (!value || typeof value !== "object") return JSON.stringify(value);
+        if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+        return "{" + Object.keys(value).sort().map(k =>
+            JSON.stringify(k) + ":" + canonical(value[k])
+        ).join(",") + "}";
+    }
+
+    const same = (a,b) => canonical(a) === canonical(b);
+
+    function indexed(rows, name, key="id") {
+        const map = new Map();
+        for (const row of rows) {
+            const id = row[key];
+            check((key === "id" ? typeof id === "string" && id.trim() :
+                Number.isSafeInteger(id) && id > 0) && !map.has(id),
+                "Missing or duplicate " + name + " " + key);
+            map.set(id,row);
+        }
+        return map;
+    }
+
+    function mergePlan(localText, cloudText) {
+        const pc=JSON.parse(localText), cloud=JSON.parse(cloudText);
+        validateBackup(pc);
+        validateBackup(cloud);
+        function settings({accounts,sales,cash,history,partners,...rest}) {
+            return rest;
+        }
+        check(same(settings(pc),settings(cloud)),
+            "Settings, master lists or the historical archive differ. Keep both backups.");
+        check(!cloud.partners || !pc.partners || same(cloud.partners,pc.partners),
+            "Partner lists differ. Keep both backups.");
+        const ps=indexed(pc.sales,"local sale"), cs=indexed(cloud.sales,"cloud sale");
+        indexed(pc.sales,"local sale","transNo");
+        indexed(cloud.sales,"cloud sale","transNo");
+        for(const [id,s] of cs) {
+            check(same(ps.get(id),s),"Cloud sale #" + s.transNo +
+                " is missing here or was edited. Review both backups.");
+        }
+        const extra=pc.sales.filter(s=>!cs.has(s.id));
+        check(extra.length>0,"Open Review Sync on the PC with the additional sales.");
+        const customers=new Set(extra.map(s=>s.customer));
+        const pa=indexed(pc.accounts,"account"), ca=indexed(cloud.accounts,"cloud account");
+        const accountChanges=[];
+        const ph=indexed(pc.history,"history"), ch=indexed(cloud.history,"cloud history");
+        for(const event of [...pc.history,...cloud.history]){
+            check(typeof event.action==="string" && typeof event.date==="string" &&
+                Number.isFinite(Date.parse(event.date)),"Invalid entry history.");
+        }
+        check(pc.history.some(h=>ch.has(h.id) && same(ch.get(h.id),h)),
+            "No common entry history. Review both backups.");
+        const localOnly=pc.history.filter(h=>!ch.has(h.id));
+        const actions=new Set(localOnly.map(h=>h.action));
+        check(localOnly.every(h=>/^(?:Sale (?:Created|Updated)|Cash Book Created|Account (?:Created|Updated)): /.test(h.action)),
+            "Other PC changes require a manual review. Both copies are protected.");
+        for (const s of extra) {
+            check(!s.legacyAmounts && actions.has("Sale Created: "+s.transNo),
+                "Cannot verify the origin of sale #"+s.transNo);
+        }
+        for(const [id,c] of ca) {
+            const a=pa.get(id);
+            check(a,"Cloud account missing from this device. Keep both backups.");
+            if (same(a,c)) continue;
+            check(c.type==="Expense" && a.type==="Customer" &&
+                customers.has(id) && actions.has("Account Updated: "+a.name) &&
+                same({...c,type:"Customer"},a),
+                "Account information differs for "+c.name+". Review both backups.");
+            accountChanges.push(a.name+" (Expense → Customer)");
+        }
+        for(const [id,a] of pa) if(!ca.has(id)) {
+            check(a.type==="Customer" && customers.has(id) && a.opening===0 &&
+                actions.has("Account Created: "+a.name),
+                "Review the extra account "+a.name+" before merging.");
+            accountChanges.push(a.name+" (new customer)");
+        }
+
+        // An independently re-entered cash book must have exactly one counterpart.
+        // Keep the date, fund, row order, account IDs, both amounts and every
+        // other field in the comparison except the two identifiers and row text.
+        const signature=({id,transNo,rows,...book})=>canonical({
+            ...book, rows:rows.map(({details,...r})=>r)
+        });
+        const pb=indexed(pc.cash,"cash book"), cb=indexed(cloud.cash,"cloud cash book");
+        const pn=indexed(pc.cash,"cash book","transNo");
+        indexed(cloud.cash,"cloud cash book","transNo");
+        check(pb.size===cb.size,"Cash Book counts differ. Review both backups.");
+        const candidates=new Map(), matched=new Set(), pairs=new Map();
+        for (const b of pc.cash) {
+            const key=signature(b);
+            candidates.set(key,candidates.has(key)?null:b);
+        }
+        for (const b of cloud.cash) {
+            const direct=pb.get(b.id);
+            if(direct) {
+                check(same(direct,b),"Cash Book #"+b.transNo+" was edited on one device.");
+                matched.add(direct.id);
+                continue;
+            }
+            const p=candidates.get(signature(b));
+            check(p && !matched.has(p.id) && !cb.has(p.id) && pn.has(b.transNo) &&
+                !p.legacyDirect && !b.legacyDirect &&
+                actions.has("Cash Book Created: "+p.transNo) &&
+                p.rows.every(row=>typeof row.details==="string") &&
+                b.rows.every(row=>typeof row.details==="string"),
+                "Cash Book entries differ or have more than one match on "+b.date+".");
+            matched.add(p.id);
+            pairs.set(b.transNo,{cloud:b,pc:p});
+        }
+        check(matched.size===pb.size,"Unmatched Cash Book entries. Keep both backups.");
+
+        const linked=new Map();
+        for(const [id,event] of ch) {
+            if(ph.has(id)){
+                check(same(ph.get(id),event),"Entry history differs for a shared record.");
+                continue;
+            }
+            // A cloud-only delete, restore, correction, or other unexplained
+            // operation must not be overridden by a superficially larger list.
+            const found=/^Cash Book (Created|Updated): (\d+)$/.exec(event.action);
+            const pair=found && pairs.get(Number(found[2]));
+            check(pair,"Cloud has additional changes. Review both backups.");
+            if(!linked.has(pair))linked.set(pair,[]);
+            linked.get(pair).push(event);
+        }
+        for(const pair of pairs.values()) {
+            const events=linked.get(pair);
+            check(events && events.filter(e=>e.action.startsWith("Cash Book Created:")).length===1,
+                "Cannot confirm the matching Cash Book history.");
+            const b=pair.cloud;
+            events.forEach((event,i)=>{
+                let action="Cloud history only | "+event.action+" | "+b.date+
+                    " | PC Cash Book #"+pair.pc.transNo;
+                if(i===events.length-1)
+                    action+=" | Cloud backup notes: "+b.rows.map(r=>r.details).join(" / ");
+                pc.history.push({...event,action});
+            });
+        }
+        pc.history.sort((a,b)=>a.date.localeCompare(b.date));
+        if(!pc.partners && cloud.partners)pc.partners=cloud.partners;
+        validateBackup(pc);
+        const merged=JSON.stringify(pc);
+        const sum=extra.reduce((t,s)=>{
+            const c=saleCalc(s);
+            t.ton+=c.ton;
+            t.gross+=c.gross;
+            return t;
+        },{ton:0,gross:0});
+        return {merged,extra,accountChanges,pairs:[...pairs.values()],
+            from:cloud.sales.length,to:pc.sales.length,books:pc.cash.length,
+            accounts:pc.accounts.length,ton:sum.ton,gross:sum.gross};
+    }
+
+    function requireOwner(){
+        check(user?.uid===OWNER && auth?.currentUser?.uid===OWNER && navigator.onLine,
+            "Sign in online with the MKB account.");
+    }
+
+    function currentCopy(raw) {
+        return known===raw && localStorage.getItem(KEY)===raw && !editing();
+    }
+
+    function sameRevision(head,other) {
+        return Boolean(head && other && head.rev===other.rev &&
+            head.hash===other.hash && head.count===other.count);
+    }
+
+    function showSavedCopies() {
+        const area=$("cloud-archive");
+        if(!area)return;
+        try{
+            const saved=JSON.parse(localStorage.getItem(RECOVERY)||"null");
+            if(!saved || saved.uid!==OWNER)return;
+            area.innerHTML=`<details><summary>Backups before the last merge on this device</summary>
+                <div class="actions">
+                    <button id="archive-pc">Save PC backup</button>
+                    <button id="archive-cloud">Save cloud backup</button>
+                </div></details>`;
+            for(const side of ["pc","cloud"]) {
+                $("archive-"+side).onclick=()=>{
+                    const data=JSON.parse(saved[side]);
+                    validateBackup(data);
+                    downloadBackup(data,"MKB-Before-Merge-"+side);
+                };
+            }
+        }catch(e){area.textContent="Backup storage unavailable.";}
+    }
+
+    function renderPlan(area,proposal) {
+        const p=proposal.plan;
+        const cash=p.pairs.map(x=>
+            `<li>${esc(x.pc.date)} &nbsp; Cloud #${x.cloud.transNo} → PC #${x.pc.transNo}
+            <br>PC: ${esc(x.pc.rows.map(r=>r.details).join(" / "))}
+            <br>Cloud: ${esc(x.cloud.rows.map(r=>r.details).join(" / "))}</li>`
+        ).join("");
+        const rows=p.extra.map(s=>{
+            const c=saleCalc(s);
+            return [s.transNo,esc(s.date),esc(accountName(s.customer)),
+                esc(s.vehicle),Number(c.ton.toFixed(3)),round(c.gross).toLocaleString("en-PK")];
+        });
+        area.innerHTML=`
+            <div class="panel" style="margin:12px 0;overflow-wrap:anywhere">
+                <h3>${proposal.finish?"Finish the saved merge":"Review before merging"}</h3>
+                <p><b>${p.extra.length} sales · ${Number(p.ton.toFixed(3))} ton · Rs ${round(p.gross).toLocaleString("en-PK")}</b></p>
+                <p>Sales ${p.from} → ${p.to} &nbsp; | &nbsp; Accounts ${p.accounts} &nbsp; | &nbsp; Cash Books ${p.books}</p>
+                ${table(["No.","Date","Customer","Vehicle","Ton","Gross"],rows)}
+                ${p.accountChanges.length?"<p>"+p.accountChanges.map(esc).join("<br>")+"</p>":""}
+                ${cash?`<p>Confirm these are the same payments. Each book will be counted once.
+                PC numbers and notes stay in Cash Book. Cloud notes stay in Entry History.</p>
+                <ul style="padding-left:20px">${cash}</ul>`:""}
+                <p>${proposal.finish?
+                "The merged copy is already in the cloud. Finish updating this PC only.":
+                "This will update this PC and the cloud. Both original copies will be saved on this PC. Check for unsynced mobile entries first."}</p>
+                <div class="actions">
+                    <button class="save" id="cloud-apply">${proposal.finish?"Finish Sync":"Confirm Merge"}</button>
+                    <button id="cloud-cancel">Cancel</button>
+                </div>
+            </div>`;
+        $("cloud-cancel").onclick=()=>{
+            area.replaceChildren();
+            status("Merge cancelled - No changes made");
+        };
+        const button=$("cloud-apply");
+        button.onclick=()=>reviewSync({...proposal,area,button});
+    }
+
+    // Read and validate both copies first. No financial data is written on review.
+    // The Firestore revision and the local snapshot must still match on confirmation.
+    async function reviewSync(proposal=null) {
+        if(busy){status("Cloud check in progress - Please try again");return;}
+        const area=$("cloud-preview");
+        if(!area || (proposal && (proposal.area!==area ||
+            proposal.button!==$("cloud-apply"))))return;
+        busy=true;
+        clearTimeout(timer);
+        area.replaceChildren();
+        let submitted=false;
+        try {
+            requireOwner();
+            const raw=localStorage.getItem(KEY);
+            check(raw && currentCopy(raw),"Reload the PC with saved data before reviewing.");
+            const ensure=()=>{
+                requireOwner();
+                check(currentCopy(raw) && area===$("cloud-preview"),
+                    "PC data or page changed. Open Cloud Sync and review again.");
+            };
+            status("Verifying PC and cloud copies...");
+            const h=await remoteHead();
+            check(h,"No cloud backup found.");
+            ensure();
+            if(!proposal){
+                const remote=await readCloud(h);
+                ensure();
+                if(remote===raw){
+                    mark(h);
+                    status("Cloud Connected - "+db.sales.length+" sales");
+                    return;
+                }
+                const saved=JSON.parse(localStorage.getItem(RECOVERY)||"null");
+                // A connection drop can occur after the transaction has committed.
+                const finish=saved?.uid===OWNER && saved.pc===raw && saved.target===h.hash;
+                const original=finish?saved.cloud:remote;
+                const last=marker();
+                if(!finish && last)check(last.rev!==h.rev && last.hash!==await hash(raw),
+                    "Use Sync Now first. The copies do not need a manual merge.");
+                const plan=mergePlan(raw,original);
+                const digest=await hash(plan.merged);
+                ensure();
+                if(finish)check(plan.merged===remote,"Recovery snapshot differs. Keep both copies.");
+                status("Review the totals and Cash Book matches below");
+                renderPlan(area,{raw,h:{...h},original,plan,digest,finish});
+                return;
+            }
+            check(raw===proposal.raw && sameRevision(h,proposal.h),
+                "Data changed since review. Review both copies again.");
+            const {plan,digest,original,finish}=proposal;
+            const text=plan.merged;
+            const data=JSON.parse(text);
+            validateBackup(data);
+            ensure();
+            let next=h;
+            if(!finish){
+                const safety=JSON.stringify({uid:OWNER,pc:raw,cloud:original,target:digest});
+                localStorage.setItem(RECOVERY,safety);
+                check(localStorage.getItem(RECOVERY)===safety,
+                    "Could not save safety copies. Free up space first.");
+                showSavedCopies();
+                const guard=()=>{
+                    ensure();
+                    check(localStorage.getItem(RECOVERY)===safety,
+                        "Another review changed the backups. Please review again.");
+                };
+                guard();
+                status("Saving verified merge...");
+                submitted=true;
+                next=await writeCloud(proposal.h.rev,text,digest,{head:proposal.h,guard});
+                guard();
+            }
+            // Set the marker only after the exact merged data is on this device.
+            ensure();
+            localStorage.setItem(KEY,text);
+            db=data;
+            known=text;
+            mark(next);
+            refreshDashboard();
+            area.innerHTML=`<div class="panel"><strong>Sync complete</strong>
+                <p>PC and cloud saved with ${data.sales.length} sales and ${data.cash.length} Cash Books.
+                Open Cloud Sync on your phone and tap Sync Now.</p></div>`;
+            status("Cloud Connected - "+data.sales.length+" sales, "+data.cash.length+" Cash Books");
+            again=true;
+        } catch(e) {
+            status((submitted?"Check sync again - ":"Review stopped - ")+e.message);
+        } finally {
+            busy=false;
+            if(again){again=false;schedule();}
+        }
     }
 
     async function synchronize(mode="auto"){
@@ -10629,6 +10965,7 @@ pages["profit-loss"] = function() {
         busy=true;
 
         try{
+            if($("cloud-apply") && mode==="auto")return;
             status("Checking Cloud...");
 
             if(localStorage.getItem(KEY)!==known){
@@ -10640,6 +10977,12 @@ pages["profit-loss"] = function() {
             const digest=await hash(local);
             const last=marker();
             const head=await remoteHead();
+            if(user?.uid!==OWNER || auth?.currentUser?.uid!==OWNER)return;
+            if(readLocal()!==local || localStorage.getItem(KEY)!==known){
+                status("PC or phone data changed - Check again");
+                again=localStorage.getItem(KEY)===known;
+                return;
+            }
 
             if(!head){
                 if(mode==="upload" && !pristine(local)){
@@ -10654,6 +10997,11 @@ pages["profit-loss"] = function() {
                     status("Cloud empty - Upload Desktop Data");
                 }
 
+                return;
+            }
+
+            if(mode==="upload"){
+                status("Cloud already exists - Use Sync Now or Review Sync");
                 return;
             }
 
@@ -10676,7 +11024,7 @@ pages["profit-loss"] = function() {
                 (last && last.hash===digest);
 
             if(!safePull){
-                status("Sync Conflict - Both Copies Protected");
+                status("Sync Conflict - Use Review Sync on PC");
                 return;
             }
 
@@ -10687,9 +11035,10 @@ pages["profit-loss"] = function() {
 
             const text=await readCloud(head);
 
-            if(readLocal()!==local || editing()){
+            if(user?.uid!==OWNER || auth?.currentUser?.uid!==OWNER)return;
+            if(readLocal()!==local || editing() || localStorage.getItem(KEY)!==known){
                 status("Cloud Update Waiting");
-                again=true;
+                again=!editing() && localStorage.getItem(KEY)===known;
                 return;
             }
 
@@ -10702,7 +11051,7 @@ pages["profit-loss"] = function() {
             mark(head);
             refreshDashboard();
 
-            status("Cloud Connected - Updated");
+            status("Cloud Connected - Updated ("+db.sales.length+" sales)");
 
         }catch(e){
             status("Sync Paused - "+e.message);
@@ -10782,6 +11131,7 @@ pages["profit-loss"] = function() {
         );
     });
 
+    window.addEventListener("focus",()=>{if(navigator.onLine)schedule();});
     window.addEventListener("offline",()=>{
         status("Offline - Local Data Safe");
     });
@@ -10802,6 +11152,7 @@ pages["profit-loss"] = function() {
                         Sync Now
                     </button>
 
+                    <button id="cloud-review" type="button">Review Sync</button>
                     <button id="cloud-upload">
                         Upload Desktop Data
                     </button>
@@ -10815,9 +11166,11 @@ pages["profit-loss"] = function() {
                     </button>
                 </div>
 
-                <p>Use Upload Desktop Data only for the first cloud setup.
-                If both devices were changed offline,
-                sync stops instead of replacing either copy.</p>
+                <div id="cloud-preview" aria-live="polite"></div>
+                <p id="cloud-totals"></p>
+                <p>For a conflict, use <b>Review Sync</b> on the PC with the extra sales.
+                Check all matched payments before confirming. Upload Desktop Data is for an empty cloud only.</p>
+                <div id="cloud-archive"></div>
             `:`
                 <div class="form-grid">
                     <div>
@@ -10849,9 +11202,17 @@ pages["profit-loss"] = function() {
         `);
 
         if(user){
-            $("cloud-now").onclick=()=>synchronize();
+            $("cloud-now").onclick=()=>{
+                if(busy)return;
+                $("cloud-preview").replaceChildren();
+                return synchronize();
+            };
+            $("cloud-review").onclick=()=>reviewSync();
+            showSavedCopies();
+            showLocalTotals();
 
             $("cloud-upload").onclick=()=>{
+                if($("cloud-apply")){status("Finish or cancel the current review first.");return;}
                 if(confirm(
                     "Upload this desktop's current data to the private MKB cloud?"
                 ))
